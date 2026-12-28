@@ -29,7 +29,7 @@ extern kern_return_t kernel_thread_start_priority(thread_continue_t continuation
     void *parameter, int priority, thread_t *new_thread);
 #define BASEPRI_PREEMPT 92
 
-#define UKE_CRASH_DIR "/private/var/mobile/Library/Logs/CrashReporter"
+#define UKE_CRASH_DIR "/Library/Logs/DiagnosticReports"
 #define UKE_APP_DIR "/private/var/containers/Bundle/Application"
 #define UKE_CRASH_DIR_BYTES 4096
 #define UKE_CRASH_READ_BYTES 8192
@@ -234,6 +234,7 @@ struct uke_crash_first_state {
 
 static void
 uke_crash_sleep(unsigned ms);
+static void uke_crash_symbols(vfs_context_t ctx, const char *name);
 
 static void
 uke_crash_first_visit(vfs_context_t ctx, vnode_t dir, struct direntry *entry, void *arg)
@@ -253,6 +254,7 @@ uke_crash_first_visit(vfs_context_t ctx, vnode_t dir, struct direntry *entry, vo
 	uke_crash_show(ctx, name, mtime, size);
 	state->prints++;
 	uke_crash_sleep(2500);
+	uke_crash_symbols(ctx, name);
 }
 
 // The persisted Preferences report carries the block that stalled the scene;
@@ -504,7 +506,7 @@ uke_crash_scan(int *baseline)
 		uke_crash_walk(ctx, UKE_APP_DIR, uke_crash_container_visit, &containers, 512);
 		printf("UkeCrash: containers=%u settings=%d clock=%d\n", containers.containers,
 		    containers.pref, containers.clock);
-		static const char *const firstPrefixes[] = { "backboardd-", "SpringBoard-" };
+		static const char *const firstPrefixes[] = { "WindowServer-" };
 		for (unsigned i = 0; i < sizeof firstPrefixes / sizeof firstPrefixes[0]; i++) {
 			struct uke_crash_first_state first = { firstPrefixes[i], 0 };
 			uke_crash_walk(ctx, UKE_CRASH_DIR, uke_crash_first_visit, &first, 0);
