@@ -2629,7 +2629,10 @@ public:
     // port, so without it the user client's wait (selector 6) answers kIOReturnBusy forever and the compositor never presents. This is the
     // original state setter (the virtual the original code calls with this same request shape) with only the powered word named.
     void announcePoweredByFirmware() {
-        OriginalLegacyStateRequest request={1,0,0,1,1,{}};
+        // swap_submit only queues a swap while the requested word (8652) is non-zero; the platform
+        // subclass normally writes both words when it brings the display up. The panel is already lit
+        // by the firmware GOP framebuffer, so declare both requested and powered on.
+        OriginalLegacyStateRequest request={0,1,0,1,1,{}};
         applyStateRequest(&request,false);
     }
     bool start(IOService *provider) override {
@@ -2766,12 +2769,17 @@ public:
         IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);
         if(status==kIOReturnSuccess) {
             if(ordinal==0){
+                OriginalLegacyStateRequest off={0,0,0,0,1,{}};
+                applyStateRequest(&off,false);
 #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
                 hasSwapBrightnessFixed=false;
 #endif
                 __atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(true);
             }
-            else if(ordinal==1 && !gPanelBlanked){__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(false);}
+            else if(ordinal==1 && !gPanelBlanked){
+                OriginalLegacyStateRequest on={0,1,0,1,1,{}};
+                applyStateRequest(&on,false);
+                __atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(false);}
         }
         native_legacy_pm_observed(4,status,ordinal);return status;
     }
