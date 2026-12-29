@@ -206,14 +206,19 @@ sudo codesign -s - -f /usr/local/bin/uke-vmm
 /usr/local/bin/uke-vmm info && /usr/local/bin/uke-vmm selftest
 ```
 
-### 3.4 常用内核实时遥测（`sysctl`）
+### 3.4 常用内核实时遥测与充电上限控制（`sysctl`）
 
 ```sh
 sysctl hw.pagesize hw.memsize \
        hw.unixnu_dpu_ubwc_scanout kern.unixnu_dpu9_ubwc_diag \
        kern.unixnu_disp_rej kern.unixnu_dpu9_dma_diag \
        kern.unixnu_gpu_dcvs kern.unixnu_cpu_sched kern.vt_paravirt \
-       vm.swapusage vm.swapin_iotier_boost
+       kern.unixnu_charge_limit vm.swapusage vm.swapin_iotier_boost
+
+# 硬件停充与外接旁路供电（基于原厂 XM_PROP_NIGHT_CHARGING 0x37）：
+sudo sysctl -w kern.unixnu_charge_limit=80    # 80% 停充转旁路直供
+sudo sysctl -w kern.unixnu_charge_limit=100   # 充满 100% 后停充旁路（不再微充）
+sudo sysctl -w kern.unixnu_charge_limit=0     # 关闭限制，恢复默认充电
 ```
 
 ### 3.5 安装 `UniXNU-Updater` 与可选 `UniXNU/AppleAuthStore`（含必需内核补丁）
@@ -223,6 +228,34 @@ sysctl hw.pagesize hw.memsize \
   1. 在 GitHub Actions 运行 **`build-apple-auth-store.yml`**，产出 `uke-apple-auth-store`（含 `libunixnu_apple_auth_store.dylib`、`unixnu-anisetted`、`manifest.json` 16K CDHash 与 `patches/xnu/`）；
   2. **必需内核补丁**：若启用 dylib 注入，请先在内核构建前幂等合入产物自带的 `patches/xnu/apple-auth-store-inject.patch` 与 `patches/xnu/csops-entitlements-teamid.patch`；
   3. **用户态安装与互斥**：先卸载旧版 `libuke_appleid.dylib` / `redwood_anisetted`，再将新版二进制与 `LaunchDaemon` 装到持久化 Data 卷（安装前先 `launchctl bootout` 再 `bootstrap`），并将 `manifest.json` 中的 16K CDHash 写入 `trust-registry.json` 随 `vendor_boot` 同步进 `kernel.macho.trustcache`。
+
+### 3.6 读取 `userdata` 尾部 32 MiB 持久内核日志（排查黑屏 / Panic / 断连）
+
+本仓库默认已开启 `log=1`（`UkeLastLog.c` + `ShengUfs`）：内核运行期间每 2 秒自动向 `userdata` 分区末尾 **32 MiB**（8192 个 4 KiB 块，约 68 分钟循环窗口，与 macOS 根/Data 卷隔离）写入一条 16 KiB 的 `UKELLOG1` 记录；若发生 Panic 也会暂存并在下次启动落盘。
+
+遇到无法进系统或无 SSH 时，可在 **TWRP / Recovery** 下读出日志：
+
+1. **成对刷回原厂 `boot_a` + `vendor_boot_a` 进入 TWRP**（UniXNU 的 `boot_a`/`vendor_boot_a` 无法直接启动 Recovery）：
+   ```sh
+   fastboot flash boot_a stock_boot_a.img
+   fastboot flash vendor_boot_a stock_vendor_boot_a.img
+   fastboot reboot recovery
+   ```
+2. **等待约 10 秒后通过 `adb` 导出 `userdata` 最后 32 MiB**（读取务必用 `skip=`，切勿误写 `of=/dev/block/...`）：
+   ```sh
+   adb shell 'size=$(blockdev --getsz /dev/block/by-name/userdata); \
+              skip=$((size/8-8192)); \
+              echo "size=$size skip=$skip"; \
+              dd if=/dev/block/by-name/userdata bs=4096 skip=$skip count=8192 of=/tmp/ukelog.bin'
+   adb pull /tmp/ukelog.bin ukelog-latest.bin
+   ```
+3. **使用本仓库自带的解码脚本还原并去重**：
+   ```sh
+   python3 tools/decode-ukelog.py ukelog-latest.bin -o boot-latest.log
+   awk '!seen[$0]++' boot-latest.log > boot-latest.unique.log
+   grep -aE "UkeLastLog:|UKE PANIC:|UKE TCH:|UKE WIFI|UKE BATTERY:" boot-latest.unique.log
+   ```
+4. **切回 macOS**：重新成对刷回 UniXNU 的 `boot_a` 和 `vendor_boot_a` 并 `fastboot reboot`（若想清除旧启动残留，可在 TWRP 用 `dd if=/dev/zero of=/dev/block/by-name/userdata bs=4096 seek=$skip count=8192` **只清零末尾 32 MiB**，切勿漏掉 `seek=$skip`）。
 
 ---
 

@@ -184,15 +184,48 @@ sudo codesign -s - -f /usr/local/bin/uke-vmm
 /usr/local/bin/uke-vmm info && /usr/local/bin/uke-vmm selftest
 ```
 
-### 3.4 Live Kernel Diagnostics (`sysctl`)
+### 3.4 Live Kernel Diagnostics & Charge Limit (`sysctl`)
 
 ```sh
 sysctl hw.pagesize hw.memsize \
        hw.unixnu_dpu_ubwc_scanout kern.unixnu_dpu9_ubwc_diag \
        kern.unixnu_disp_rej kern.unixnu_dpu9_dma_diag \
        kern.unixnu_gpu_dcvs kern.unixnu_cpu_sched kern.vt_paravirt \
-       vm.swapusage vm.swapin_iotier_boost
+       kern.unixnu_charge_limit vm.swapusage vm.swapin_iotier_boost
+
+# Hardware stop-charging / direct wall-power bypass (stock XM_PROP_NIGHT_CHARGING 0x37):
+sudo sysctl -w kern.unixnu_charge_limit=80    # Stop charging at 80% and run on bypass power
+sudo sysctl -w kern.unixnu_charge_limit=100   # Stop trickle charging at 100% (full bypass)
+sudo sysctl -w kern.unixnu_charge_limit=0     # Disable limit (normal charging)
 ```
+
+### 3.5 Reading the Persistent `userdata` Tail Kernel Log (32 MiB Ring in TWRP)
+
+`board.toml` enables `log=1` (`UkeLastLog.c` + `ShengUfs`) by default: every 2 seconds the kernel writes a 16 KiB `UKELLOG1` record into the last **32 MiB** (8192 × 4 KiB blocks, ~68 min ring) of `userdata`, safely isolated from the macOS root/Data volumes.
+
+If macOS fails to boot or SSH is unreachable, dump the tail log from **TWRP / Recovery**:
+
+1. **Flash stock `boot_a` + `vendor_boot_a` as a pair to enter TWRP** (UniXNU `boot_a`/`vendor_boot_a` cannot boot Recovery):
+   ```sh
+   fastboot flash boot_a stock_boot_a.img
+   fastboot flash vendor_boot_a stock_vendor_boot_a.img
+   fastboot reboot recovery
+   ```
+2. **Pull the last 32 MiB of `userdata` via `adb`** (use `skip=` when reading):
+   ```sh
+   adb shell 'size=$(blockdev --getsz /dev/block/by-name/userdata); \
+              skip=$((size/8-8192)); \
+              echo "size=$size skip=$skip"; \
+              dd if=/dev/block/by-name/userdata bs=4096 skip=$skip count=8192 of=/tmp/ukelog.bin'
+   adb pull /tmp/ukelog.bin ukelog-latest.bin
+   ```
+3. **Decode and deduplicate with the bundled tool**:
+   ```sh
+   python3 tools/decode-ukelog.py ukelog-latest.bin -o boot-latest.log
+   awk '!seen[$0]++' boot-latest.log > boot-latest.unique.log
+   grep -aE "UkeLastLog:|UKE PANIC:|UKE TCH:|UKE WIFI|UKE BATTERY:" boot-latest.unique.log
+   ```
+4. **Return to macOS**: flash UniXNU `boot_a` + `vendor_boot_a` back as a pair and `fastboot reboot` (to clear old boot logs before a fresh capture, zero only the tail with `seek=$skip` — never omit `seek=$skip`).
 
 ---
 

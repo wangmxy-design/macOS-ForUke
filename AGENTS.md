@@ -342,6 +342,10 @@ fastboot reboot
    - Requires `glslang` (`glslangValidator`) via Homebrew AND `meson mako pyyaml packaging setuptools` in the Python venv.
 4. **GitHub macOS ARM64 Runner Queue**:
    - If a job fails with `"The job was not acquired by Runner of type hosted even after multiple attempts"`, it is transient GitHub capacity congestion, not a code error — simply re-dispatch the workflow.
-5. **Before Publishing Upstream / PRs**:
+5. **Persistent `userdata` Tail Log (`log=1`, Last 32 MiB)**:
+   - `UkeLastLog.c` writes 16 KiB `UKELLOG1` records every 2 s into the final 8192 × 4 KiB blocks of `userdata`.
+   - To dump after a panic/freeze: flash stock `boot_a` + `vendor_boot_a` as a pair → `fastboot reboot recovery` → `adb shell 'size=$(blockdev --getsz /dev/block/by-name/userdata); skip=$((size/8-8192)); dd if=/dev/block/by-name/userdata bs=4096 skip=$skip count=8192 of=/tmp/ukelog.bin'` → `adb pull /tmp/ukelog.bin` → `python3 tools/decode-ukelog.py ukelog-latest.bin -o boot.log`.
+   - Never omit `seek=$skip` if zeroing the log window, and never link a separate `libUkeUfsLog.a` alongside `ShengUfs`.
+6. **Before Publishing Upstream / PRs**:
    - Run `python3 scripts/porting-record.py check --device .` from the `UniXNU` checkout whenever `porting.toml` is updated.
    - Reference docs: [UniXNU Porting](https://unixnu.com/porting/), [Device Repositories](https://unixnu.com/porting/device-repository), [Components](https://unixnu.com/reference/components).

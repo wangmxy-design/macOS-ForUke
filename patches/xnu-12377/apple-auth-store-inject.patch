@@ -19,7 +19,7 @@ enabled rule's exact code-signing identity.
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7072,3 +7072,171 @@
+@@ -7072,3 +7072,180 @@
 +#if XNU_TARGET_OS_OSX
 +	/*
 +	 * Controlled compatibility dylib injection for signed Apple platform binaries
@@ -35,7 +35,11 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +			"akd",
 +			"accountsd",
 +			"appleaccountd",
++			"System Settings",
 +			"SystemSettings",
++			"AppleIDSettings",
++			"com.apple.iCloudHelper",
++			"iCloudNotificationAgent",
 +			"ind",
 +			"familycircled",
 +			"cdpd",
@@ -56,6 +60,11 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +		static const char *const kMacStoreNames[] = {
 +			"App Store",
 +			"appstored",
++			"storeuid",
++			"storekitagent",
++			"storeaccountd",
++			"storeassetd",
++			"storedownloadd",
 +			"itunesstored",
 +			"amsaccountsd",
 +			"amsengagementd",
@@ -203,7 +212,7 @@ diff --git a/security/mac_base.c b/security/mac_base.c
  
  /*
   * define MB_DEBUG to display run-time debugging information
-@@ -1614,6 +1616,108 @@
+@@ -1614,6 +1616,116 @@
  	}
  
  done:
@@ -216,6 +225,9 @@ diff --git a/security/mac_base.c b/security/mac_base.c
 +			"com.apple.accountsd",
 +			"com.apple.appleaccountd",
 +			"com.apple.systempreferences",
++			"com.apple.systempreferences.AppleIDSettings",
++			"com.apple.iCloudHelper",
++			"com.apple.iCloudNotificationAgent",
 +			"com.apple.ind",
 +			"com.apple.familycircled",
 +			"com.apple.cdpd",
@@ -236,6 +248,11 @@ diff --git a/security/mac_base.c b/security/mac_base.c
 +		static const char *const kMacStoreCsids[] = {
 +			"com.apple.AppStore",
 +			"com.apple.appstored",
++			"com.apple.storeuid",
++			"com.apple.storekitagent",
++			"com.apple.storeaccountd",
++			"com.apple.storeassetd",
++			"com.apple.storedownloadd",
 +			"com.apple.itunesstored",
 +			"com.apple.amsaccountsd",
 +			"com.apple.amsengagementd",

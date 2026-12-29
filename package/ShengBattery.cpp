@@ -70,7 +70,7 @@ namespace {
 constexpr uint32_t kRequestMs = 2000, kUcsiTimeoutMs = 5000, kRefreshMs = 30000, kRefreshChgMs = 10000, kRetryMs = 5000, kSlowEvery = 10, kRing = 16, kMessage = 560;
 IOInterruptEventSource *volatile gBatteryInbox = nullptr;
 volatile uint32_t gBatteryWakeRefresh = 0;
-volatile uint32_t gChargeLimitPct = 0;
+volatile uint32_t gChargeLimitPct = 100;
 volatile uint32_t gChargeLimitDirty = 0;
 // XM_PROP_CC_ORIENTATION in the stock Uke qti_battery_charger module.
 constexpr uint32_t kCcOrientationProperty = 52, kCcTimeoutMs = 300;
@@ -1036,7 +1036,7 @@ public:
 
     bool startBattery() {
         sheng_battmgr_init(&bm);
-        unsigned ma = 0, fc = 1, chargeLimit = 0;
+        unsigned ma = 0, fc = 1, chargeLimit = 100;
         if (PE_parse_boot_argn("sheng-usb-sdp-ma", &ma, sizeof ma))
             bm.sdp_limit_ua = ma > 3000u ? 3000000u : ma * 1000u;
         if (PE_parse_boot_argn("uke-fastchg", &fc, sizeof fc))

@@ -36,6 +36,9 @@ extern "C" {
 #include <stdarg.h>
 #include "nw_abi.h"
 #include "nw_control_endpoint.h"
+#include "WifiScan.h"
+
+extern "C" int nw_wifi_scan_frequencies(const uint8_t *ssid, size_t len, const uint32_t *mhz, size_t count) __attribute__((weak_import));
 
 extern "C" void native_wifi_logf(int level, const char *fmt, ...);
 extern "C" int sheng_wifi_file(const char *name, const uint8_t **data, size_t *size);
@@ -80,17 +83,17 @@ enum {
   kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kAssociate = 20, kAssociateResult = 21,
   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
   kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kChannelsInfo = 207, kHwSupportedChannels = 254,
-  kBeaconScanCache = 390, kVirtualIfState = 503,
+  kAbortScan = 382, kBeaconScanCache = 390, kVirtualIfState = 503, kDeviceTypeInDhcpAllow = 552, kProtocolCleanupComplete = 560, kConnectionId = 563,
 };
+enum { kScanTypeCached = 3 };
 // events
 enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10,
-       kEvScanCacheUpdated = 15 };   // APPLE80211_M_SCAN_CACHE_UPDATED on 26C5035r
+       kEvScanCacheUpdated = 15 };
 // results of an association, as the framework numbers them
 enum { kAssocPending = 0, kAssocOk = 1, kAssocFailed = 2, kAssocTimeout = 9, kAssocBadKey = 21 };
 
-// 26C5035r apple80211_join_status (548 bytes): ten 52-byte AP records,
-// retVal/ieeeStatus/reason, result at 0x214, has_result at 0x218, and the
-// joined candidate address at 0x21c..0x221.
+// 26C5035r apple80211_join_status (548 bytes): ten 52-byte AP records, retVal/ieeeStatus/reason,
+// result at 0x214, has_result at 0x218, and joined candidate MAC at 0x21c..0x221 (+2 B pad).
 struct assoc_event27 {
   uint8_t attempts[10][52];
   uint32_t reserved[2], reason, result, has_result;
@@ -100,8 +103,8 @@ static_assert(sizeof(assoc_event27) == 548 && __builtin_offsetof(assoc_event27, 
               __builtin_offsetof(assoc_event27, has_result) == 0x218 &&
               __builtin_offsetof(assoc_event27, join_addr) == 0x21c, "26C5035r association event");
 
-// 26C5035r APPLE80211_M_BSSID_CHANGED (28 bytes): CoreWiFi validates the
-// payload length and reads the reason at offset 0x18.
+// 26C5035r APPLE80211_M_BSSID_CHANGED (28 bytes): CoreWiFi CWFXPCRequestProxy validates length == 28 and reads
+// reason at offset 0x18 (2 = BSSID_CHANGE_REASON_LINK_DOWN, 3 = BSSID_CHANGE_REASON_LINK_UP_JOIN).
 enum { kBssidChangeLinkDown = 2, kBssidChangeLinkUpJoin = 3 };
 struct bssid_changed_event {
   uint32_t reserved[6];
@@ -172,6 +175,7 @@ struct { unsigned count, kicks, cleared, longest; bool kicked; } gStall;   // in
 int gAssocResult = kAssocPending;
 bool gAssocModern;
 bool gJoinPending;
+uint32_t gConnectionId, gLastCleanedConnectionId;
 unsigned gScanCursor, gBeaconScanCursor, gScanning;
 bool gScanSucceeded;
 uint64_t gCacheRefreshAfter;
@@ -192,7 +196,7 @@ void post_event(uint32_t code, const void *payload, size_t length) {
   msg.dv[0].data_length = sizeof name; msg.dv[0].data_ptr = name;
   msg.dv[1].data_length = static_cast<uint32_t>(length); msg.dv[1].data_ptr = const_cast<void *>(payload);
   const int error = sheng_kev_post(&msg);
-  if (code != kEvScanDone || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);
+  if ((code != kEvScanDone && code != kEvScanCacheUpdated) || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);
 }
 // XNU IFNET_LQM_THRESH_* values: configd publishes this as LinkQuality, and apsd
 // refuses to connect (blocking iCloud sign-in and push notifications) while LQM is off.
@@ -298,6 +302,7 @@ void on_connect_done(int result) {
   const bool pending = __atomic_exchange_n(&gJoinPending, false, __ATOMIC_ACQ_REL);
   log(6, "wifi-net: join finished: module result %d", result);
   IOLog("UKE WIFI JOIN: connect_done result=%d pending=%d\n", result, pending ? 1 : 0);
+  if (result == NW_RES_OK && ++gConnectionId == 0) gConnectionId = 1;
   post_link(result == NW_RES_OK);
   if (pending) post_association_result();
   if (result == NW_RES_OK) {
@@ -538,7 +543,8 @@ void country(char cc[3]) {
 }
 int map_state(unsigned s) { switch (s) { case NW_STA_SCANNING: return 1; case NW_STA_AUTH: return 2; case NW_STA_ASSOC: case NW_STA_KEYS: return 3; case NW_STA_UP: return 4; default: return 0; } }
 
-int request_scan(const nw_wifi_status &st, const uint8_t *ssid, unsigned length, bool refresh_cache) {
+int request_scan(const nw_wifi_status &st, const uint8_t *ssid, unsigned length, bool refresh_cache,
+                 const uint32_t *mhz = nullptr, uint32_t frequencies = 0) {
   if (!gPower) return ENETDOWN;
   nw_wifi_status phys{};
   nw_wifi_status_get(&phys);
@@ -556,6 +562,7 @@ int request_scan(const nw_wifi_status &st, const uint8_t *ssid, unsigned length,
   if (gLinkSuppressed) {
     nw_wifi_status current; nw_wifi_status_get(&current);
     if (current.state >= NW_STA_AUTH) return EBUSY; // preserve pending teardown
+    gLinkSuppressed = false;
   }
   // Preserve the handshake and rejoin path. An authorized station scans
   // through the regular supplicant/mac80211 route using firmware scheduling.
@@ -564,11 +571,13 @@ int request_scan(const nw_wifi_status &st, const uint8_t *ssid, unsigned length,
   if (refresh_cache && mach_absolute_time() < __atomic_load_n(&gCacheRefreshAfter, __ATOMIC_ACQUIRE)) return 0;
   if (__atomic_exchange_n(&gScanning, 1u, __ATOMIC_ACQ_REL)) return 0;
   gScanCursor = 0; gResultsShown = 0;
-  int result = nw_wifi_scan(length ? ssid : nullptr, length);
+  const int result = (nw_wifi_scan_frequencies && frequencies > 0 && mhz)
+      ? nw_wifi_scan_frequencies(length ? ssid : nullptr, length, mhz, frequencies)
+      : nw_wifi_scan(length ? ssid : nullptr, length);
   if (result) { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); return result == -EBUSY ? EBUSY : ENETDOWN; }
   uint64_t after; clock_interval_to_deadline(15000, kMillisecondScale, &after);
   __atomic_store_n(&gCacheRefreshAfter, after, __ATOMIC_RELEASE);
-  log(6, "wifi-net: scan queued source %s state %u", refresh_cache ? "beacon-cache" : "scan-request", st.state);
+  log(6, "wifi-net: scan queued source %s state %u freqs %u", refresh_cache ? "beacon-cache" : "scan-request", st.state, frequencies);
   sheng_wifi_wake();
   return 0;
 }
@@ -590,21 +599,56 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
       uint32_t in[6]; if (copy_in(rq, in, sizeof in, kernelBuf)) return EFAULT;
       gUserJoin = true;
       const bool want = in[2] != 0;
-      const bool changed = want != gPower;
-      gPower = want;
-      log(6, "wifi-net: power set %u%s", in[2], changed ? "" : " (noop)");
-      if (changed) {
-        if (!gPower) disconnect_user();
-        nw_wifi_power(gPower);
-        sheng_wifi_wake();
+      nw_wifi_status raw{}; nw_wifi_status_get(&raw);
+      if (want == gPower && (!want || raw.state != NW_STA_OFF)) {
+        log(6, "wifi-net: power set %u (unchanged, state %u)", in[2], raw.state);
         post_event(kEvPowerChanged, nullptr, 0);
+        return 0;
       }
+      gPower = want;
+      log(6, "wifi-net: power set %u", in[2]);
+      if (!gPower) {
+        if (__atomic_exchange_n(&gScanning, 0u, __ATOMIC_ACQ_REL)) {
+          gScanCursor = 0;
+          post_event(kEvScanDone, nullptr, 0);
+        }
+        disconnect_user();
+      } else {
+        gLinkSuppressed = false;
+      }
+      nw_wifi_power(gPower);
+      if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(gPower ? 1 : 0);
+      sheng_wifi_wake();
+      post_event(kEvPowerChanged, nullptr, 0);
       return 0; }
     case kScanReq: case kScanReqMultiple: {
       if (rq.req_len == 0 || !rq.req_data) return request_scan(st, nullptr, 0, false);
-      uint8_t buf[0x80]; if (copy_in(rq, buf, sizeof buf, kernelBuf)) return EFAULT;
-      uint32_t ssidLength; memcpy(&ssidLength, buf + 16, 4); const uint8_t *ssid = buf + 20;
-      return request_scan(st, ssid, ssidLength <= 32 ? ssidLength : 0, false); }
+      uint32_t ssidLength = 0, scanType = 0, frequencies = 0, mhz[SHENG_WIFI_SCAN_FREQUENCIES];
+      const uint8_t *ssid = nullptr;
+      if (type == kScanReq) {
+        const uint32_t copied = SHENG_WIFI_SCAN_ONE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY;
+        if (copy_in(rq, out.raw, copied, kernelBuf)) return EFAULT;
+        memcpy(&ssidLength, out.raw + 16, 4); ssid = out.raw + 20; memcpy(&scanType, out.raw + 0x34, 4);
+        const uint32_t held = rq.req_len < copied ? rq.req_len : copied;
+        frequencies = sheng_wifi_scan_frequencies(out.raw, held, SHENG_WIFI_SCAN_ONE_CHANNEL_COUNT,
+                                                  SHENG_WIFI_SCAN_ONE_CHANNELS, mhz);
+      } else {
+        const uint32_t copied = SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY;
+        if (copy_in(rq, out.raw, copied, kernelBuf)) return EFAULT;
+        sheng_wifi_scan_multiple *names = reinterpret_cast<sheng_wifi_scan_multiple *>(out.raw + 0x900);
+        const uint32_t held = rq.req_len < copied ? rq.req_len : copied;
+        if (!sheng_wifi_scan_multiple_parse(out.raw, held, names)) {
+          frequencies = sheng_wifi_scan_frequencies(out.raw, held, SHENG_WIFI_SCAN_MULTIPLE_CHANNEL_COUNT,
+                                                    SHENG_WIFI_SCAN_MULTIPLE_CHANNELS, mhz);
+          scanType = names->scan_type;
+          sheng_wifi_scan_multiple_target(names, &ssid, &ssidLength);
+        }
+      }
+      if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0) {
+        gScanCursor = 0; gResultsShown = 24;
+        return 0;
+      }
+      return request_scan(st, ssid, ssidLength <= 32 ? ssidLength : 0, false, mhz, frequencies); }
     case kAssociate: {
       assoc_parameters a{};
       struct Clear { assoc_parameters &p; ~Clear() { memset(&p, 0, sizeof p); } } clear{a};
@@ -650,7 +694,24 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
       if (copy_in(rq, gVirtualIfState, sizeof gVirtualIfState, kernelBuf)) return EFAULT;
       return 0;
     }
-    case kScanCacheClear: case kLocale: case kCountryCode: case kPowerSave: case kAuthType: case kCipherKey: return 0;
+    case kAbortScan:
+      if (__atomic_exchange_n(&gScanning, 0u, __ATOMIC_ACQ_REL)) {
+        gScanCursor = 0;
+        post_event(kEvScanDone, nullptr, 0);
+      }
+      return 0;
+    case kProtocolCleanupComplete: {
+      uint32_t id = 0;
+      if (rq.req_len >= sizeof id && rq.req_data) {
+        if (copy_in(rq, &id, sizeof id, kernelBuf)) return EFAULT;
+      } else {
+        id = static_cast<uint32_t>(rq.req_val);
+      }
+      gLastCleanedConnectionId = id;
+      return 0;
+    }
+    case kScanCacheClear: __atomic_store_n(&gCacheRefreshAfter, 0u, __ATOMIC_RELEASE); return 0;
+    case kLocale: case kCountryCode: case kPowerSave: case kAuthType: case kCipherKey: return 0;
     default: return EOPNOTSUPP;
     }
   }
@@ -695,12 +756,13 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
       if (nw_wifi_bss_get(static_cast<int>(cursor++), &b)) break;
       if (b.age_ms > kScanResultMaxAgeMs) continue;
       fill_result(out.res, b);
-      // macOS 27.3 scan-result record is 0x8e8 bytes with a continuous-clock timestamp at 0x8d0.
+      // macOS 27.3 scan-result record is 0x8e8 bytes with a continuous-clock NANOSECOND timestamp at 0x8d0.
       const bool extended = beacon || rq.req_len >= kBeaconResultSize;
       if (extended) {
-        uint64_t nowNs = 0; absolutetime_to_nanoseconds(mach_continuous_time(), &nowNs);
-        const uint64_t ageNs = uint64_t(b.age_ms) * 1000000ULL;
-        const uint64_t ts = nowNs > ageNs ? nowNs - ageNs : 0;
+        uint64_t nowNs = 0;
+        absolutetime_to_nanoseconds(mach_continuous_time(), &nowNs);
+        const uint64_t ageNs = static_cast<uint64_t>(b.age_ms) * 1000000ULL;
+        const uint64_t ts = nowNs > ageNs ? nowNs - ageNs : 0ULL;
         memcpy(out.raw + 0x8d0, &ts, sizeof ts);
       }
       if (!beacon && gResultsShown < 24) {
@@ -720,9 +782,10 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
       out.res.snr = st.signal_dbm > -95 && st.signal_dbm < 0 ? st.signal_dbm + 95 : 0;
       const bool extended = rq.req_len >= kBeaconResultSize;
       if (extended) {
-        uint64_t nowNs = 0; absolutetime_to_nanoseconds(mach_continuous_time(), &nowNs);
-        const uint64_t ageNs = uint64_t(b.age_ms) * 1000000ULL;
-        const uint64_t ts = nowNs > ageNs ? nowNs - ageNs : 0;
+        uint64_t nowNs = 0;
+        absolutetime_to_nanoseconds(mach_continuous_time(), &nowNs);
+        const uint64_t ageNs = static_cast<uint64_t>(b.age_ms) * 1000000ULL;
+        const uint64_t ts = nowNs > ageNs ? nowNs - ageNs : 0ULL;
         memcpy(out.raw + 0x8d0, &ts, sizeof ts);
       }
       const size_t replySize = extended ? kBeaconResultSize : sizeof out.res;
@@ -730,6 +793,20 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
       return copy_out(rq, out.raw, replySize, kernelBuf);
     }
     return ENOENT; }
+  case kChannelsInfo: {
+    const uint32_t hdr[4] = { 1, 0, 0, 0 };
+    return copy_out(rq, hdr, sizeof hdr, kernelBuf);
+  }
+  case kDeviceTypeInDhcpAllow: {
+    if (rq.req_len == 0 || !rq.req_data) { rq.req_val = 0; return 0; }
+    const uint32_t allow = 0;
+    return copy_out(rq, &allow, sizeof allow, kernelBuf);
+  }
+  case kConnectionId: {
+    const uint32_t id = st.state == NW_STA_UP ? gConnectionId : 0;
+    if (rq.req_len == 0 || !rq.req_data) { rq.req_val = static_cast<int32_t>(id); return 0; }
+    return copy_out(rq, &id, sizeof id, kernelBuf);
+  }
   default: return EOPNOTSUPP;
   }
 }

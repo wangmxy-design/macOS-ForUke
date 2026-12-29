@@ -380,6 +380,12 @@ jobs:
           cp -f "$XNU_WORK/osfmk/atm/atm_internal.h" "$FAKEROOT/usr/local/include/atm/atm_internal.h"
           cp -f "$PREFIX/lib/libcc_kext_arm64e.a" "$FAKEROOT/usr/local/lib/kernel/libcc_kext.a"
 
+          # Stamp kernel uname -v builder tag with repo owner (e.g. TongHuaQWQ instead of runner)
+          mkdir -p /tmp/xnu-builder-bin
+          printf '#!/bin/sh\necho "%s"\n' "${{ github.repository_owner }}" > /tmp/xnu-builder-bin/whoami
+          chmod +x /tmp/xnu-builder-bin/whoami
+          export PATH="/tmp/xnu-builder-bin:$PATH"
+
           # Pass 1 bootstrap (compile records + link.filelist)
           (cd "$TREE" && XNU_BOOTSTRAP=1 bash scripts/build-xnu-4k-baseline.sh) || true
           OBJ_DIR="$TREE/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837"

@@ -521,6 +521,11 @@ jobs:
             SKIP_PRELINK=--skip-prelink
             echo "::warning::skip_prelink=true: the kernel carries no kernelcache kexts, so it can boot and print but cannot mount a root"
           fi
+          # Stamp kernel uname -v builder tag with repo owner (e.g. TongHuaQWQ instead of runner)
+          mkdir -p /tmp/xnu-builder-bin
+          printf '#!/bin/sh\necho "%s"\n' "${{ github.repository_owner }}" > /tmp/xnu-builder-bin/whoami
+          chmod +x /tmp/xnu-builder-bin/whoami
+          export PATH="/tmp/xnu-builder-bin:$PATH"
           ./unixnu build kernel $SKIP_PRELINK -D ../UniXNU-uke
           OUT=$(./unixnu status --json -D ../UniXNU-uke | python3 -c 'import json,sys;print(json.load(sys.stdin)["output"])')
           echo "UKE_OUT_DIR=$OUT" >> "$GITHUB_ENV"
