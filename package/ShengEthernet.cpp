@@ -627,6 +627,7 @@ OSDefineMetaClassAndStructors(ShengEthernet, IOEthernetController)
 
 static ShengEthernet *volatile gController;      // the started en0 controller (never stopped)
 static ShengEthernet *volatile gAwdlController;  // optional awdl0 controller (boot-arg awdl=1)
+static volatile int gEthernetAttachReady;        // WifiNet installed its Apple80211 handlers
 
 bool ShengEthernet::start(IOService *provider)
 {
@@ -685,16 +686,18 @@ void worker(void *, wait_result_t)
     if (!controller || !controller->init(nullptr) || !parent) sheng_ethernet_state = -4;
     else if (!(attached = controller->attach(parent))) sheng_ethernet_state = -5;
     else if (!controller->start(parent)) sheng_ethernet_state = -6;
-    else {controller->registerService(); controller->retain(); gController = controller; sheng_ethernet_state = 1;}
+    else {controller->retain(); gController = controller; sheng_ethernet_state = 1;}
     if (sheng_ethernet_state != 1) {
         if (attached) controller->detach(parent);
         IOLog("ShengEthernet: not started (%d)\n", sheng_ethernet_state);
     } else {
-        // Let WifiNet publish en0 after its handlers are in place. The bounded
-        // wait keeps the interface available even when Wi-Fi initialization
-        // fails, since WindowServer/TimeSync waits for an Ethernet interface.
-        for (unsigned waited = 0; waited < 5000 && !controller->interfacePublished(); waited += 10)
+        // Let WifiNet install its Apple80211 handlers before registering the
+        // controller (and its attached en0). The bounded wait keeps the interface
+        // available even when Wi-Fi initialization fails, since WindowServer/
+        // TimeSync waits for an Ethernet interface.
+        for (unsigned waited = 0; waited < 5000 && !__atomic_load_n(&gEthernetAttachReady, __ATOMIC_ACQUIRE); waited += 10)
             IOSleep(10);
+        controller->registerService();
         controller->publishInterface();
         unsigned awdl = 1;
         PE_parse_boot_argn("awdl", &awdl, sizeof awdl);
@@ -731,7 +734,7 @@ extern "C" bool sheng_ethernet_wifi_attach(int (*output)(mbuf_t), int (*request)
     gWifiRequest = request;
     gWifiKernelRequest = kernelRequest;
     gWifiOutput = output;
-    controller->publishInterface();
+    __atomic_store_n(&gEthernetAttachReady, 1, __ATOMIC_RELEASE);
     if (controller->enabled) controller->link(false);
     return true;
 }
