@@ -236,7 +236,7 @@ static void promote_queued_scan_locked(void) {
   if (queued_scan.operation != NW_CONTROL_SCAN_REQUEST || ui.operation ||
       !radio.enabled || radio.pending || status.state >= NW_STA_AUTH) return;
   ui = queued_scan; memzero_explicit(&queued_scan, sizeof(queued_scan));
-  active_scan_unscoped = false; scan_waiting = true; scan_deadline = lx_now_ms() + 12000;
+  active_scan_unscoped = false; scan_waiting = true; scan_deadline = lx_now_ms() + 30000;
 }
 static void event(unsigned operation, int result, const struct nw_control_view *view) {
   if (stopping) return;
@@ -398,7 +398,7 @@ int nw_wifi_scan_frequencies(const u8 *ssid, size_t length, const u32 *mhz, size
       if (ui.operation == NW_CONTROL_SCAN_REQUEST && !ui.scan_frequency_count) {
         ui.ssid_length = length; memset(ui.ssid, 0, sizeof(ui.ssid)); if (length) memcpy(ui.ssid, ssid, length);
         ui.scan_frequency_count = count; for (size_t i = 0; i < count; i++) ui.scan_frequencies[i] = mhz[i];
-        active_scan_unscoped = false; scan_deadline = lx_now_ms() + 12000;
+        active_scan_unscoped = false; scan_deadline = lx_now_ms() + 30000;
       } else if (active_scan_unscoped) {
         memzero_explicit(&queued_scan, sizeof(queued_scan)); queued_scan.operation = NW_CONTROL_SCAN_REQUEST;
         queued_scan.ssid_length = length; if (length) memcpy(queued_scan.ssid, ssid, length);
@@ -412,7 +412,7 @@ int nw_wifi_scan_frequencies(const u8 *ssid, size_t length, const u32 *mhz, size
     ui.ssid_length = length; if (length) memcpy(ui.ssid, ssid, length);
     ui.scan_frequency_count = count; for (size_t i = 0; i < count; i++) ui.scan_frequencies[i] = mhz[i];
     memzero_explicit(&queued_scan, sizeof(queued_scan));
-    scan_waiting = true; active_scan_unscoped = !count; scan_deadline = lx_now_ms() + 12000;
+    scan_waiting = true; active_scan_unscoped = !count; scan_deadline = lx_now_ms() + 30000;
     sync_p2p_coex_locked(); request_p2p_preempt_locked(NW_ROC_END_PREEMPT_SCAN);
   } else scan_ack_pending = true;
   lx_shared_spin_unlock(&boundary_lock); return 0;
