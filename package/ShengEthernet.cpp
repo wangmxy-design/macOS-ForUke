@@ -685,18 +685,23 @@ void worker(void *, wait_result_t)
     bool attached = false;
     if (!controller || !controller->init(nullptr) || !parent) sheng_ethernet_state = -4;
     else if (!(attached = controller->attach(parent))) sheng_ethernet_state = -5;
-    else if (!controller->start(parent)) sheng_ethernet_state = -6;
     else {controller->retain(); gController = controller; sheng_ethernet_state = 1;}
     if (sheng_ethernet_state != 1) {
         if (attached) controller->detach(parent);
         IOLog("ShengEthernet: not started (%d)\n", sheng_ethernet_state);
     } else {
-        // Let WifiNet install its Apple80211 handlers before registering the
-        // controller (and its attached en0). The bounded wait keeps the interface
-        // available even when Wi-Fi initialization fails, since WindowServer/
-        // TimeSync waits for an Ethernet interface.
+        // Let WifiNet install its Apple80211 handlers before starting the
+        // controller (start() attaches and publishes en0 below). The bounded wait
+        // keeps the interface available even when Wi-Fi initialization fails, since
+        // WindowServer/TimeSync waits for an Ethernet interface.
         for (unsigned waited = 0; waited < 5000 && !__atomic_load_n(&gEthernetAttachReady, __ATOMIC_ACQUIRE); waited += 10)
             IOSleep(10);
+        if (!controller->start(parent)) {
+            sheng_ethernet_state = -6;
+            controller->detach(parent);
+            IOLog("ShengEthernet: not started (%d)\n", sheng_ethernet_state);
+            thread_terminate(current_thread());
+        }
         controller->registerService();
         controller->publishInterface();
         unsigned awdl = 1;
