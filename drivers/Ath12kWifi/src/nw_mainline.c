@@ -719,9 +719,12 @@ void nw_mainline_run(void) {
   if (power_changing) { memzero_explicit(&pending, sizeof(pending)); nw_mainline_poll(); return; }
   if (pending.operation) {
     u8 bytes[512]; struct nw_control_builder b;
+    const bool debug_join = pending.operation == NW_CONTROL_JOIN_REQUEST;
+    if (debug_join) lx_log(3, "UKEJOIN join_run: start t=%llu", (unsigned long long)(join_start_ms ? lx_now_ms() - join_start_ms : 0));
     int result = nw_cfg80211_event_begin(&b, bytes, sizeof(bytes), pending.operation, 0);
     if (!result && pending.operation == NW_CONTROL_JOIN_REQUEST) {
       result = nw_cfg80211_begin_attempt();
+      lx_log(3, "UKEJOIN join_run: begin_attempt rc=%d t=%llu", result, (unsigned long long)(join_start_ms ? lx_now_ms() - join_start_ms : 0));
       if (!result) {
         nw_cfg80211_event_begin(&b, bytes, sizeof(bytes), pending.operation, 0);
         result = nw_control_put(&b, NW_CONTROL_ATTR_SSID, pending.ssid, pending.ssid_length) ||
@@ -743,6 +746,7 @@ void nw_mainline_run(void) {
       }
     }
     if (!result) result = nw_cfg80211_event_send(&b);
+    if (debug_join) lx_log(3, "UKEJOIN join_run: event_send rc=%d t=%llu", result, (unsigned long long)(join_start_ms ? lx_now_ms() - join_start_ms : 0));
     bool clear_ui = !result ||
                     (pending.operation == NW_CONTROL_DISCONNECT_REQUEST && (result == -ENOTCONN || result == -ERFKILL));
     if (clear_ui || pending.operation == NW_CONTROL_DISCONNECT_REQUEST) {

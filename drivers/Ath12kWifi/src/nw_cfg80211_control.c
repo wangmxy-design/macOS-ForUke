@@ -436,15 +436,20 @@ int nw_cfg80211_begin_attempt(void) {
   if (!radio_enabled) return -ERFKILL;
   nw_cfg80211_scan_cache_discard();
   if (observer.before_begin_attempt) observer.before_begin_attempt();
+  lx_log(3, "UKEJOIN begin_attempt: dev_close enter");
   rtnl_lock(); dev_close(primary); netif_carrier_off(primary); generation++; snapshot_free(); rtnl_unlock();
+  lx_log(3, "UKEJOIN begin_attempt: dev_close done");
   /* Drain deferred mac80211/ath12k teardown work and RCU callbacks before
    * reopening the interface so band switches match a clean power cycle. */
   lx_pump();
+  lx_log(3, "UKEJOIN begin_attempt: pump done");
   rcu_barrier();
+  lx_log(3, "UKEJOIN begin_attempt: rcu done");
   rtnl_lock();
   if (!owner || !primary) { rtnl_unlock(); return -ENOTCONN; }
   if (!radio_enabled) { rtnl_unlock(); return -ERFKILL; }
   int result = dev_open(primary, NULL); rtnl_unlock();
+  lx_log(3, "UKEJOIN begin_attempt: dev_open rc=%d", result);
   return result;
 }
 int nw_cfg80211_set_power(int enabled) {
