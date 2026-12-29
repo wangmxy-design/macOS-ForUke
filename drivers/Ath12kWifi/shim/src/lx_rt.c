@@ -362,13 +362,21 @@ static void where(int kind, const void *fn) {
   nw_wifi_where[0] = kind; nw_wifi_where[1] = fn ? (uint64_t)((uintptr_t)fn - (uintptr_t)lx_now_ms) : 0;
   nw_wifi_where[2] = g_depth; nw_wifi_where[3] = lx_now_ms(); }
 /* The dispatcher: interrupts first, then due timers, then one round of queued work. */
+static inline void lx_pump_track(unsigned kind, const void *fn, u64 ms,
+                                 u64 *slowms, const void **slowfn, unsigned *slowkind) {
+  if (ms > *slowms) {*slowms = ms; *slowfn = fn; *slowkind = kind;}
+}
 int lx_pump(void) {
   int ran = 0;
   if (g_depth > LX_MAX_DEPTH) return 0;
   { char here; if (!g_stack_top) g_stack_top = &here; unsigned long used = (unsigned long)(g_stack_top - &here); if (used > lx_stack_peak && used < (1UL << 24)) lx_stack_peak = used; if ((unsigned long)g_depth + 1 > lx_depth_peak) lx_depth_peak = g_depth + 1; }
+  const u64 lx_t0 = lx_now_ms();
+  u64 lx_poll = 0, lx_irq = 0, lx_timer = 0, lx_hrt = 0, lx_work = 0, lx_rcu = 0;
+  u64 lx_slowms = 0; const void *lx_slowfn = 0; unsigned lx_slowkind = 0;
   g_depth++;
   where(4, (const void *)lx_plat->poll);
-  lx_plat->poll();
+  { const u64 _s = lx_now_ms(); lx_plat->poll(); const u64 _d = lx_now_ms() - _s;
+    lx_poll += _d; lx_pump_track(1, (const void *)lx_plat->poll, _d, &lx_slowms, &lx_slowfn, &lx_slowkind); }
   /* Poll only until the board attaches real MSI delivery, or after its fallback. */
   { static u64 last_raise; u64 t = lx_now_ms(); if (g_irq_polling && t != last_raise) { last_raise = t; lx_irq_raise_all(); } }
   for (int i = 0; i < 64; i++) if (g_irq[i].used && g_irq[i].pending && !g_irq[i].disabled && !is_running(&g_irq[i])) {
@@ -376,11 +384,20 @@ int lx_pump(void) {
     where(1, (const void *)g_irq[i].h);
     g_running_queue[g_nrunning] = NULL; g_running_ticket[g_nrunning] = 0;
     g_running[g_nrunning++] = &g_irq[i];
+    const u64 _s = lx_now_ms();
     irqreturn_t r = g_irq[i].h ? g_irq[i].h(g_irq[i].irq, g_irq[i].id) : IRQ_WAKE_THREAD;
-    if (r == IRQ_WAKE_THREAD && g_irq[i].t) g_irq[i].t(g_irq[i].irq, g_irq[i].id);
+    { const u64 _d = lx_now_ms() - _s; lx_irq += _d;
+      lx_pump_track(2, (const void *)g_irq[i].h, _d, &lx_slowms, &lx_slowfn, &lx_slowkind); }
+    if (r == IRQ_WAKE_THREAD && g_irq[i].t) {
+      const u64 _ts = lx_now_ms();
+      g_irq[i].t(g_irq[i].irq, g_irq[i].id);
+      const u64 _td = lx_now_ms() - _ts; lx_irq += _td;
+      lx_pump_track(2, (const void *)g_irq[i].t, _td, &lx_slowms, &lx_slowfn, &lx_slowkind);
+    }
     g_nrunning--;
   }
   LIST_HEAD(ready_timers);
+  { const u64 _s = lx_now_ms();
   for (unsigned budget = 0; budget < 64; budget++) {
     u64 now = lx_now_ms(); struct delayed_work *due = 0;
     /* A callback can cancel and free another timer: never retain the next
@@ -398,6 +415,7 @@ int lx_pump(void) {
       list_del_init(&due->work.entry); list_add_tail(&due->work.entry, &ready_timers);
     }
   }
+  lx_timer = lx_now_ms() - _s; }
   if (!list_empty(&ready_timers)) {
     list_splice_tail_init(&g_work, &ready_timers);
     list_splice_tail_init(&ready_timers, &g_work);
@@ -413,7 +431,11 @@ int lx_pump(void) {
     due->armed = false; list_del_init(&due->entry); ran = 1; where(2, (const void *)due->function);
     g_running_queue[g_nrunning] = NULL; g_running_ticket[g_nrunning] = 0;
     g_running[g_nrunning++] = due;
-    enum hrtimer_restart restart = due->function(due); g_nrunning--;
+    const u64 _s = lx_now_ms();
+    enum hrtimer_restart restart = due->function(due);
+    const u64 _d = lx_now_ms() - _s; lx_hrt += _d;
+    lx_pump_track(3, (const void *)due->function, _d, &lx_slowms, &lx_slowfn, &lx_slowkind);
+    g_nrunning--;
     /* NORESTART callbacks may have freed their timer. */
     if (restart == HRTIMER_RESTART && !due->armed) { due->armed = true; list_add_tail(&due->entry, &g_hrtimers); }
   }
@@ -433,12 +455,26 @@ int lx_pump(void) {
     list_del_init(&w->entry); w->queued = 0; ran = 1;
     where(3, (const void *)w->func);
     g_running_queue[g_nrunning] = w->queue; g_running_ticket[g_nrunning] = w->ticket;
-    g_running[g_nrunning++] = w; if (w->func) w->func(w); g_nrunning--;
+    g_running[g_nrunning++] = w;
+    const u64 _s = lx_now_ms();
+    if (w->func) w->func(w);
+    const u64 _d = lx_now_ms() - _s; lx_work += _d;
+    lx_pump_track(4, (const void *)w->func, _d, &lx_slowms, &lx_slowfn, &lx_slowkind);
+    g_nrunning--;
     if (lx_now_ns() - work_started >= 4000000ULL) break;
   }
   g_depth--;
-  rcu_drain();
+  { const u64 _s = lx_now_ms(); rcu_drain(); lx_rcu = lx_now_ms() - _s;
+    lx_pump_track(5, (const void *)rcu_drain, lx_rcu, &lx_slowms, &lx_slowfn, &lx_slowkind); }
   where(0, 0);
+  { const u64 _total = lx_now_ms() - lx_t0;
+    if (_total > 1000) {
+      const long _rel = lx_slowfn ? (long)((uintptr_t)lx_slowfn - (uintptr_t)&lx_pump) : 0;
+      lx_log(3, "UKEJOIN pump slow: total=%llu poll=%llu irq=%llu timer=%llu hrt=%llu work=%llu rcu=%llu slowkind=%u slowms=%llu slowfn=%p rel=%ld",
+             (unsigned long long)_total, (unsigned long long)lx_poll, (unsigned long long)lx_irq,
+             (unsigned long long)lx_timer, (unsigned long long)lx_hrt, (unsigned long long)lx_work,
+             (unsigned long long)lx_rcu, lx_slowkind, (unsigned long long)lx_slowms, lx_slowfn, _rel);
+    } }
   return ran;
 }
 void lx_idle(unsigned int ms) { lx_plat->sleep_ms(ms); }
