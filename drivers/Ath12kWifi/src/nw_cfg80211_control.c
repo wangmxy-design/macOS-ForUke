@@ -87,6 +87,7 @@ static int scan(struct cfg80211_registered_device *rdev, const struct nw_control
   if (rdev->scan_req || rdev->scan_msg) return -EBUSY;
   if (ssid_bytes % 33 || ssid_bytes / 33 > wiphy->max_scan_ssids || freq_bytes % 4 ||
       freq_bytes / 4 > 256 || ie_bytes > wiphy->max_scan_ie_len) return -EINVAL;
+  lx_log(3, "UKEJOIN scan: ssid_bytes=%u freq_bytes=%u", (unsigned)ssid_bytes, (unsigned)freq_bytes);
   unsigned channels = freq_bytes ? freq_bytes / 4 : ieee80211_get_num_supported_channels(wiphy);
   if (!channels) return -EINVAL;
   size_t ssid_offset = sizeof(struct cfg80211_scan_request_int) + channels * sizeof(void *);

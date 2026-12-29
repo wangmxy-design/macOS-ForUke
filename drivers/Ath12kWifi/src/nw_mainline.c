@@ -52,6 +52,7 @@ static u64 scan_deadline;
 static bool scan_waiting, active_scan_unscoped;
 static u64 join_deadline;
 static bool join_waiting;
+static u64 join_start_ms;
 #define NW_TX_RING_SLOTS 2048u
 #define NW_TX_RING_MASK  (NW_TX_RING_SLOTS - 1u)
 #define NW_TX_MAX_BYTES  (4u * 1024u * 1024u)
@@ -242,6 +243,11 @@ static void event(unsigned operation, int result, const struct nw_control_view *
   if (stopping) return;
   struct net_device *dev = nw_cfg80211_primary();
   uint32_t value; size_t length;
+  if (join_waiting && (operation == NW_CONTROL_AUTHENTICATE || operation == NW_CONTROL_ASSOC_RESULT ||
+                       operation == NW_CONTROL_SET_PORT || operation == NW_CONTROL_DISCONNECTED)) {
+    lx_log(3, "UKEJOIN event: op=%u result=%d t=%llu state=%u", operation, result,
+           (unsigned long long)(join_start_ms ? lx_now_ms() - join_start_ms : 0), status.state);
+  }
   if (operation == NW_CONTROL_SCAN_DONE) {
     const bool success = result == 0;
     bool cache_updated = false;
@@ -438,7 +444,9 @@ int nw_wifi_connect(const u8 *ssid, size_t length, const u8 *address, const char
   }
   if (password) { ui.password_length = password_length; memcpy(ui.password, password, password_length); }
   clear_connection(NW_STA_AUTH); status.ssid_len = length; memcpy(status.ssid, ssid, length); epoch++;
-  join_waiting = true; join_deadline = lx_now_ms() + 30000;
+  join_start_ms = lx_now_ms(); join_waiting = true; join_deadline = join_start_ms + 30000;
+  lx_log(3, "UKEJOIN connect: ssid_len=%u bss=%u address=%d matched_freq=%u best_rssi=%d",
+         (unsigned)length, bss_count, address ? 1 : 0, ui.frequency, best_signal);
   sync_p2p_coex_locked(); request_p2p_preempt_locked(NW_ROC_END_PREEMPT_ROAM);
   lx_shared_spin_unlock(&boundary_lock); return 0;
 }
@@ -654,6 +662,8 @@ void nw_mainline_run(void) {
   lx_shared_spin_lock(&boundary_lock);
   note_wake();
   if (join_waiting && lx_now_ms() >= join_deadline) {
+    lx_log(3, "UKEJOIN timeout: t=%llu state=%u",
+           (unsigned long long)(join_start_ms ? lx_now_ms() - join_start_ms : 0), status.state);
     join_waiting = false; timed_out = true;
     memzero_explicit(&ui, sizeof(ui)); ui.operation = NW_CONTROL_DISCONNECT_REQUEST;
     memzero_explicit(&queued_scan, sizeof(queued_scan));

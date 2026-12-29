@@ -297,6 +297,7 @@ void on_connect_done(int result) {
   gAssocResult = result == NW_RES_OK ? kAssocOk : result == NW_RES_BAD_KEY ? kAssocBadKey : result == NW_RES_TIMEOUT ? kAssocTimeout : kAssocFailed;
   const bool pending = __atomic_exchange_n(&gJoinPending, false, __ATOMIC_ACQ_REL);
   log(6, "wifi-net: join finished: module result %d", result);
+  IOLog("UKE WIFI JOIN: connect_done result=%d pending=%d\n", result, pending ? 1 : 0);
   post_link(result == NW_RES_OK);
   if (pending) post_association_result();
   if (result == NW_RES_OK) {
@@ -634,7 +635,10 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
       gUserJoin = true; gLinkSuppressed = false;
       __atomic_store_n(&gJoinPending, true, __ATOMIC_RELEASE);
       log(6, "wifi-net: join: layout %u, ssid length %u, bssid given %d, key length %u cipher %u", rq.req_len, a.ssid_length, hasBssid, a.key_length, a.key_cipher);
+      IOLog("UKE WIFI JOIN: request layout=%u ssid_len=%u bssid_given=%d key_len=%u cipher=%u\n",
+            rq.req_len, a.ssid_length, hasBssid ? 1 : 0, a.key_length, a.key_cipher);
       gKeyed = hasKey; int r = nw_wifi_connect(a.ssid, a.ssid_length, hasBssid ? a.bssid : nullptr, hasKey ? pass : nullptr, hasKey ? keyLength : 0);
+      IOLog("UKE WIFI JOIN: nw_wifi_connect returned %d\n", r);
       if (!r) sheng_wifi_wake();
       else { gAssocResult = kAssocFailed; __atomic_store_n(&gJoinPending, false, __ATOMIC_RELEASE); }
       memset(pass, 0, sizeof pass); memset(&a, 0, sizeof a);
