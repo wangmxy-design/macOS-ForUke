@@ -166,7 +166,18 @@ jobs:
           empty_rd.write_bytes(b'')
           boot_img = pathlib.Path('out-uefi/boot-uke-unified.img')
 
-          if shutil.which('mkbootimg'):
+          tool = uefi / 'Resources/Scripts/mkbootimg.py'
+          if tool.is_file():
+              subprocess.run([
+                  sys.executable, str(tool),
+                  '--kernel', str(kernel_gz),
+                  '--ramdisk', str(empty_rd),
+                  '--header_version', '4',
+                  '--os_version', '15.0.0',
+                  '--os_patch_level', '2026-12',
+                  '-o', str(boot_img),
+              ], check=True)
+          elif shutil.which('mkbootimg'):
               subprocess.run([
                   'mkbootimg',
                   '--kernel', str(kernel_gz),
