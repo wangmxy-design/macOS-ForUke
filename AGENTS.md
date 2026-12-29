@@ -54,9 +54,10 @@
 The repository uses **decoupled CI workflows** so kernel, GPU, and auth/store userland builds never block or waste runner minutes on each other:
 
 ### 3.1 Build 16K XNU Kernel (`build-kernel-linux.yml` / `build-kernel-min.yml`)
-- **Linux Engine (Default, Zero Queue — Hardware-Verified)**:
-  - `build-kernel-linux.yml` runs on `ubuntu-latest` with **LLVM 24** + `TongHuaQWQ/xnu-linux-toolchain` (including the `iig.cpp` `OSMemberFunctionCast` KERNEL PAC re-sign fix) and uploads **`uke-kernel-min-linux`** (`kernel.macho`, `kernel.macho.sha256`, `native/native.macho`, `kernel.json`, `kernel.map.json`, `logs/`).
-  - **Real-hardware verified** (Run `52466596704`, `14e5cfd`): `stubbed={}`, `missing={}`, `ptrauth IOService::_Dispatch mismatches=0`, cold/warm boots straight to macOS 27.3 (`26C5035r`) desktop on `uke` with `hw.pagesize=16384` and Wi-Fi working.
+- **Linux Engine (Default, ~8 min, Zero macOS Queue — Real-Hardware Full-Peripheral Verified)**:
+  - `build-kernel-linux.yml` runs on `ubuntu-latest` with Ubuntu's native `clang`/`lld`/`llvm` + `TongHuaQWQ/xnu-linux-toolchain` (including the `iig.cpp` `#elif defined(KERNEL) OSMemberFunctionCast` PAC re-sign patch + automated `IOService::_Dispatch` ptrauth gate) and CN ROM firmware cache `v3-cn` (`OS2.0.8.0.VOZCNXM`, including `nanosic/MCU_Upgrade.bin` `82,740 B` + CN `devauth` TA `147,544 B`), and uploads **`uke-kernel-min-linux`** (`kernel.macho`, `kernel.macho.sha256`, optional Ed25519 `kernel.macho.sig`, `native/native.macho`, `kernel.json`, `kernel.map.json`, `logs/`).
+  - `apple-auth-store` is opt-in (`include_apple_auth_store=false` by default) so Linux kernel runs complete in ~8 min with `status=completed, conclusion=success` without waiting on macOS runners (immediately visible to `UniXNU-Updater`).
+  - **Real-hardware verified** (Run `52504140963`, `06be091`): `stubbed={}`, `missing={}`, `ptrauth IOService::_Dispatch mismatches=0`, `Keyboard(WN8030/I2C): firmware=82740 B`; boots straight to macOS 27.3 (`26C5035r`) desktop on `uke` with `hw.pagesize=16384`, 144 Hz + rotation, True Tone (`pcc_diag rc=0`), Wi-Fi, Bluetooth, audio, VPU, fast charging, Xiaomi Pogo keyboard + trackpad (`ShengKeyboardCover` & `UkeMagicTrackpad` active), and independent Auto-Brightness (`UkeAlsHidService` `CurrentLux`/`CurrentCCT` active).
 - **macOS Engine (Native Xcode)**:
   - `build-kernel-min.yml` runs on `macos-latest` and uploads **`uke-kernel-min`** with the exact same artifact layout.
 - **How to Dispatch (3 Ways)**:
@@ -64,7 +65,7 @@ The repository uses **decoupled CI workflows** so kernel, GPU, and auth/store us
   2. **GitHub Web UI**: Open your Fork → **Actions** → `build-uke-kernel-linux` → **Run workflow** (keep defaults: `defconfig=uke-macos_defconfig`, `skip_prelink=false`, `ram_sku=auto`).
   3. **GitHub CLI (`gh`)**:
      ```sh
-     # Recommended: Ubuntu zero-queue build (LLVM 24)
+     # Recommended: Ubuntu zero-queue build (~8 min)
      gh workflow run build-kernel-linux.yml \
        -f defconfig=uke-macos_defconfig \
        -f core_repository=TongHuaQWQ/UniXNU \
@@ -200,9 +201,9 @@ When helping a user bring up macOS 27.3 on `uke`, **flashing `boot.img` + `vendo
 ```
 
 ### 5.2 Local Build on Linux (No Mac Required — Same Pipeline as `build-kernel-linux.yml`)
-1. **Install Host Dependencies & LLVM 24** (Ubuntu / Arch Linux):
-   - Required host tools: `clang-24`, `lld-24`, `llvm-24`, `cmake`, `ninja`, `unifdef`, `mtools`, `device-tree-compiler`, `bison`, `flex`, `python3`, `git`.
-   - **Why LLVM 24**: Older Clang (<= 21) produces 36 `IOService::_Dispatch` arm64e ptrauth mismatches in macOS 27.3; LLVM 24 + the `iig.cpp` `OSMemberFunctionCast` patch produces `0` mismatches.
+1. **Install Host Dependencies** (Ubuntu / Arch Linux):
+   - Required host tools: `clang`, `lld`, `llvm`, `llvm-dev`, `libclang-dev`, `cmake`, `ninja`, `unifdef`, `mtools`, `device-tree-compiler`, `bison`, `flex`, `python3`, `git`.
+   - **Critical `iig-port` PAC Fix**: Upstream `Nyktis/iig-port` omits `#elif defined(KERNEL) #define SimpleMemberFunctionCast(cfnty, self, func) OSMemberFunctionCast(cfnty, &(self), func)` in `iig.cpp`. Without that 2-line patch, any upstream Clang (18/21/23/24) falls back to a raw `union` bit-cast and emits 36 `IOService::_Dispatch` arm64e ptrauth mismatches (instant FPAC panic at boot). Apply the exact `iig.cpp` patch from `build-kernel-linux.yml` before compiling `iig-real`, and verify `0` mismatches after linking.
 2. **Install `xnu-linux-toolchain` Prefix** (one-time, ~5 min):
    ```sh
    export XNU_LINUX_PREFIX="$HOME/.local/xnu-linux"
