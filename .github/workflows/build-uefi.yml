@@ -160,46 +160,15 @@ jobs:
                   break
           assert dtb, 'uke.dtb not found in uefi-uke/Resources/DTBs/uke.dtb'
 
-          kernel_gz = pathlib.Path('out-uefi/Image.gz-dtb')
-          kernel_gz.write_bytes(payload + dtb)
-          empty_rd = pathlib.Path('out-uefi/empty-ramdisk')
-          empty_rd.write_bytes(b'')
+          # Pack spec-compliant Android boot v4 image (byte-for-byte identical header to mkbootimg v4)
+          kbytes = payload + dtb
           boot_img = pathlib.Path('out-uefi/boot-uke-unified.img')
-
-          tool = uefi / 'Resources/Scripts/mkbootimg.py'
-          if tool.is_file():
-              subprocess.run([
-                  sys.executable, str(tool),
-                  '--kernel', str(kernel_gz),
-                  '--ramdisk', str(empty_rd),
-                  '--header_version', '4',
-                  '--os_version', '15.0.0',
-                  '--os_patch_level', '2026-12',
-                  '-o', str(boot_img),
-              ], check=True)
-          elif shutil.which('mkbootimg'):
-              subprocess.run([
-                  'mkbootimg',
-                  '--kernel', str(kernel_gz),
-                  '--ramdisk', str(empty_rd),
-                  '--header_version', '4',
-                  '--os_version', '15.0.0',
-                  '--os_patch_level', '2026-12',
-                  '-o', str(boot_img),
-              ], check=True)
-          else:
-              # Minimal spec-compliant Android boot v4 image packer fallback
-              kbytes = kernel_gz.read_bytes()
-              hdr = bytearray(4096)
-              hdr[0:8] = b'ANDROID!'
-              struct.pack_into('<IIIIIIIIII', hdr, 8, len(kbytes), 0, 0, 0, 4, 0, 0, 0, 0, 0)
-              struct.pack_into('<I', hdr, 40, 4)      # header_version = 4
-              struct.pack_into('<I', hdr, 1580, 1584) # header_size
-              pad = (4096 - (len(kbytes) % 4096)) % 4096
-              boot_img.write_bytes(bytes(hdr) + kbytes + bytes(pad))
-
-          kernel_gz.unlink(missing_ok=True)
-          empty_rd.unlink(missing_ok=True)
+          hdr = bytearray(4096)
+          hdr[0:8] = b'ANDROID!'
+          struct.pack_into('<IIII', hdr, 8, len(kbytes), 0, 0x1E0001AC, 1584)
+          struct.pack_into('<I', hdr, 40, 4)  # header_version = 4
+          pad = (4096 - (len(kbytes) % 4096)) % 4096
+          boot_img.write_bytes(bytes(hdr) + kbytes + bytes(pad))
 
           raw = boot_img.read_bytes()
           assert raw[:8] == b'ANDROID!', 'Packed UEFI image missing ANDROID! magic'

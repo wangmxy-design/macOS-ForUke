@@ -1062,17 +1062,23 @@ extern "C" void sheng_wifi_net_start(const uint8_t mac[6]) {
       ifnet_capabilities_enabled(ifp));
 }
 
+extern "C" void uke_wifi_sleep_resume(void) __attribute__((weak_import));
+
 extern "C" void uke_wifi_net_sleep(void) {
   if (sheng_wifi_awdl_sleep_quiesce) sheng_wifi_awdl_sleep_quiesce();
   if (!gPower) return;
   __atomic_store_n(&gSleepSavedPower, true, __ATOMIC_RELEASE);
+  // Match upstream UniXNU-sheng: tear down BSD/Apple80211 link state explicitly
+  // before powering the radio off so airportd does not carry stale link state
+  // across long deep sleep.
+  disconnect_user();
   nw_wifi_power(0);
   sheng_wifi_wake();
   // nw_wifi_power(0) sets status.state = NW_STA_OFF immediately while queuing
   // dev_close() on the WPSS worker; wait until radio.pending clears so the
   // radio is actually stopped before IOCPUSleepKernel suspends CPUs.
   unsigned waited = 0;
-  for (; waited < 1500; waited += 10) {
+  for (; waited < 2000; waited += 10) {
     if (!nw_wifi_power_pending()) break;
     sheng_wifi_wake();
     IOSleep(10);
@@ -1099,15 +1105,16 @@ extern "C" void uke_wifi_net_resume(void) {
   if ((hadSaved || st.state == NW_STA_OFF) && gPower) {
     log(6, "wifi-net: restoring radio after sleep (saved=%u state=%u)", hadSaved, st.state);
     gLinkSuppressed = false;
-    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+    for (unsigned attempt = 0; attempt < 4; ++attempt) {
       if (attempt > 0) {
-        log(4, "wifi-net: radio still OFF after wake (attempt %u), retrying power on", attempt);
-        IOSleep(150);
+        log(4, "wifi-net: radio still OFF after wake (attempt %u), re-arming MSI drain and retrying power on", attempt);
+        if (uke_wifi_sleep_resume) uke_wifi_sleep_resume();
+        IOSleep(250);
       }
       nw_wifi_power(1);
       sheng_wifi_wake();
       unsigned waited = 0;
-      for (; waited < 1000; waited += 20) {
+      for (; waited < 2500; waited += 20) {
         IOSleep(20);
         if (!nw_wifi_power_pending()) break;
         sheng_wifi_wake();

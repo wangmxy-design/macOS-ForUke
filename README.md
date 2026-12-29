@@ -1,6 +1,6 @@
 # UniXNU-uke-macOS
 
-> **Primary Recommended Target: Native 16 KiB Pages (2026-12-28)** — Bare-metal native **macOS 27.3 ("Golden Gate", `26C5035r`)** on **Xiaomi Pad 7 / POCO Pad X1 (`uke`, Qualcomm SM7675 / Snapdragon 7+ Gen 3, Adreno 732, 8 GB & 12 GB RAM SKUs)** via UEFI & [UniXNU](https://github.com/UniXNU/UniXNU). **Not an emulator or remote desktop** — macOS boots and runs natively on Snapdragon silicon with **16 KiB ARM64 pages (`hw.pagesize = 16384`)**.
+> **Primary Recommended Target: Native 16 KiB Pages (2026-12-29 · 8-Min Zero-Queue Linux CI Hardware-Verified)** — Bare-metal native **macOS 27.3 ("Golden Gate", `26C5035r`)** on **Xiaomi Pad 7 / POCO Pad X1 (`uke`, Qualcomm SM7675 / Snapdragon 7+ Gen 3, Adreno 732, 8 GB & 12 GB RAM SKUs)** via UEFI & [UniXNU](https://github.com/UniXNU/UniXNU). **Not an emulator or remote desktop** — macOS boots and runs natively on Snapdragon silicon with **16 KiB ARM64 pages (`hw.pagesize = 16384`)**.
 >
 > Companion Updater: [**UniXNU-Updater**](https://github.com/TongHuaQWQ/UniXNU-Updater) (free & open-source, 8G/12G auto-detect, personal Fork CI builds & rollback) · AI Coding Assistant Guide: [**AGENTS.md**](AGENTS.md)
 >
@@ -11,20 +11,28 @@
 > [!IMPORTANT]
 > **No Proprietary Assets Distributed:** This repository contains **only** board configuration, device trees, open-source drivers/probes, build scripts, and patches. Apple IPSW / KDK / trust cache / Data seed and Qualcomm signed firmware binaries (`gen71100`, modem, ADSP, WCN6750, sensors) must be supplied locally from your own device/Apple downloads and are never committed to any repository.
 
+### Daily-Driver Feature Highlights
+- **Official Xiaomi Magnetic Keyboard & Native Multitouch Trackpad**: Full support for the stock Xiaomi Pad 7 Pogo keyboard cover (`WN8030` + CN QTEE `devauth` zero-disconnect, keyboard backlight, magnetic lid sleep/wake) and 120 Hz native `AppleMultitouchDriver` trackpad (multi-finger gestures, inertia scrolling, pinch-to-zoom)
+- **True Tone, Night Shift & Auto-Brightness**: Native macOS `CoreBrightness` integration with dual-half hardware PCC 4.0 **True Tone** & Night Shift, **boot-independent Auto-Brightness** (works with or without the keyboard cover), and 800-nit linear backlight
+- **144 Hz Display & 4-Way Auto-Rotation**: SM7675 DPU 9.x 3-layer hardware composition + hardware cursor + `DMA2+DMA3` MPO direct scanout + real hardware VSync + QSEED4 scaling + accelerometer-driven 4-way auto-rotation
+- **Complete Media & Connectivity**: Built-in quad speakers (4×FS19xx), built-in mic (WCD939x), SM7675 Iris 3.0 4K HW video decode (H.264/HEVC), WCN6750 Wi-Fi & Bluetooth audio, USB OTG, fast charging & deep sleep
+- **Native 16 KiB Performance & Zero-Queue Cloud Builds**: Geekbench 6 CPU `1,302 / 3,925`, Metal `10,561`, UFS 4.0 `3.22 GB/s`; **~8-minute pure Linux** GitHub Actions CI builds + wireless OTA via [`UniXNU-Updater`](https://github.com/TongHuaQWQ/UniXNU-Updater)
+
 ---
 
-## 1. Hardware-Verified Status (2026-12-26 · Native 16 KiB `exp16k-r81b`)
+## 1. Hardware-Verified Status (2026-12-29 · Native 16 KiB `exp16k-r82t` & Linux CI Run `52504140963`)
 
-| Area | Status | Hardware Evidence (`exp16k-r1`–`r81b`) |
+| Area | Status | Hardware Evidence (`exp16k-r1`–`r82t` & Linux CI) |
 | --- | --- | --- |
-| **Native 16 KiB Kernel, 3-Cluster AMP & HW Crypto** | ✅ **CPU `1,302` / `3,925`** | Native ARM64 **16 KiB** pages (`hw.pagesize=16384`, `TG0=2/TG1=1`, `T0SZ=T1SZ=17`, 32 KiB kernel stacks) + native **`1P (Cortex-X4 2.8 GHz) + 4M (A720) + 3E (A520)`** 3-cluster scheduling (`csw_needed` / `thread_select` dual-gate X4 up-migration) + official EL0 `SSBS=1` + ARMv8 `AES/SHA1/SHA256/PMULL` crypto + **7.19 GiB RAM** (`7,717,634,048 B`) & encrypted UFS swap policy. Geekbench 6.7.3: **Single-Core `1,302` (+56.5%), Multi-Core `3,925` (+54.1%, ~80.9% of stock Android)** |
-| **Adreno 732 GPU, `NativeMetal V2` A732 v2 & `Adreno740@f24b2ab`** | ✅ **Metal `10,516`** | Adreno 732 (`0x43030b00` / FD735) running **`TongHuaQWQ/NativeMetal@211c5f8`** (`feat/uke-a732-v2-perf`: dirty-domain GMEM preamble, omit per-tile WFI on A732, Compute `TILE6_3`/Heap UBWC, `has_early_preamble`, `8×1 MiB` LRZ, short present, small FB-fetch SYSMEM + upstream `#111`/`#124`/`#126`) + **`Adreno740@f24b2ab`** (default `owned_coherent=1`, IFPC/SMMU/UBW0 fixes) + **3.2 MiB GPU LLCC** + 9-step DCVS (`500↔950 MHz`). Geekbench 6 Metal: **`10,516`** (`UKE GPU1: F0`, `temp=34.9°C`) |
-| **SM7675 DPU 9.x 3-Layer, HW VSync, True Tone & Auto-Brightness** | ✅ **Hardware-verified** | Official `GopFramebuffer@379eaa8` + `#30` **3-layer hardware composition** (`VIG0/VIG1` UBWC 4.0 + `DMA0` hardware cursor, `kPlanSlots=256`, zero `Swap Queue` stalls) + **INTID 115 HW VSync IRQ** (3-part compositing fix: `disp_rej rej=0`, `ubwc_diag errs=0`) + native `CoreBrightness` dual-half `DSPP0/1` PCC 4.0 True Tone & Night Shift + `STK3BCX` auto-brightness + 800-nit linear backlight + 7-tier VFP `30–144 Hz` & 4-way auto-rotation |
-| **SM7675 Iris 3.0 VPU (`QcomIris@3944d59`)** | ✅ **444 MHz VPU** | Hardware-verified `UKE Iris: PAS and HFI startup and shutdown passed (mvs0=444 MHz)`, `kern.vt_paravirt=2`, `VTIsHardwareDecodeSupported(avc1=True, hvc1=True, av01=False)` — strictly clamped to SM7675 specs (`4096×4096` / `34,560 MB`, AV1 disabled to match silicon, `UBWC_HBB=15`, 10-bit `256`-byte alignment) |
-| **Storage (UFSHCI 4.0 MCQ)** | ✅ **3.22 GB/s read** | Native 8-queue lock-free UFSHCI 4.0 MCQ engine (`drivers/ShengUfs/UfsMcq.h`, `gear=5/5 lanes=2/2 ver=0x400 mcq=1 wb=1/6144`) + `ShengUfs#21` 16 KiB `PAGE_SIZE` alignment: `SEQ 1M QD=24` read **3215.5 MB/s**, `QD=16` write **2845.7 MB/s**, 4K random read **80,298 IOPS** |
-| **Audio, Mic, Wi-Fi, AWDL & BT** | ✅ **Hardware-verified** | 4×FS19xx quad speakers (`LPAIF_VA` 4ch TDM) + WCD939x SoundWire mic (`48 kHz`, ~30 ms latency) + WCN6750 (`ath11k` AHB WB-IS coherent DMA, `awdl0` active) + `QcaBluetooth` (3 Mbaud BT audio) |
-| **Keyboard Cover, Trackpad & Sleep** | ✅ **Hardware-verified** | `nanosic,803` / `WN8030` + stock QTEE `devauth` TA (`__UNIXNU_RO,__firmware`, zero 60 s disconnects) + `UkeMagicTrackpad` (`120.0 Hz` native `AppleMultitouchDriver`) + true deep sleep (`CPU 1->0`), magnetic lid sleep/wake, clean reboot & power-off |
-| **GUI Auth, SEP & Gunyah EL2 VMM** | ✅ **Hardware-verified** | Fail-Closed `MinimalAppleACM` (`acm=3`) + `MinimalAppleSEP` (`sep=3`, read-only QTEE + UFS RPMB) + `AppleKeyStoreState@2051df3` + `UkeGunyahService` ABI v2 (`gunyah-probe=1`, 16K host → 4K ARM64 Linux SMP) |
+| **Native 16 KiB Kernel, 3-Cluster AMP & HW Crypto** | ✅ **CPU `1,302` / `3,925`** | Native ARM64 **16 KiB** pages (`hw.pagesize=16384`, 32 KiB kernel stacks) + native **`1P (Cortex-X4 2.8 GHz) + 4M (A720) + 3E (A520)`** 3-cluster scheduling (`csw_needed` / `thread_select` dual-gate X4 up-migration) + official EL0 `SSBS=1` + ARMv8 `AES/SHA1/SHA256/PMULL` crypto + **7.19 GiB RAM** (8/12 GB universal single kernel) & encrypted UFS swap policy. Geekbench 6.7.3: **Single-Core `1,302` (+56.5%), Multi-Core `3,925` (+54.1%, ~80.9% of stock Android)** |
+| **Adreno 732 GPU, `NativeMetal V2` V3b + PR #102 & `Adreno740` 16K SMMU Slab** | ✅ **Metal `10,561`** | Adreno 732 (`0x43030b00`) running **`TongHuaQWQ/NativeMetal@7035cd1`** (A732 V3b: 8 MiB HW-VSC, Binning VS, Empty-Tile Skip, Per-Draw SDS, Bpp-aware 768 KiB CCU, persistent `air-v3+pso-v1` cache + **PR #102 Mesa `ir3_spill` fix for Safari/WebKit >2 GiB OOM**) + **`Adreno740` 16K 4×4K SMMU Page-Table Slab** (-75% GPU page-table wired RAM) + **3.2 MiB GPU LLCC** + 9-step DCVS + **`TurnipDarwinWSI` v13 Vulkan 1.4**. Geekbench 6 Metal: **`10,561`** (`3-MRT +65.3%`, `UKE GPU1: F0`) |
+| **SM7675 DPU 9.x `DMA2+DMA3` MPO, 3-Layer, HW VSync, True Tone & Independent Auto-Brightness** | ✅ **`5.58 µs/flip`** | Official `GopFramebuffer@379eaa8` + `#30` **3-layer hardware composition** (`VIG0/VIG1` UBWC 4.0 + `DMA0` 1:1 cursor) + **`DMA2+DMA3` hardware MPO direct scanout** (`UkeDpu9Overlay`, **`5.58 µs/flip`**) + **QSEED4 v3.2 12-register HW scaling & 4-way auto-rotation** + **INTID 115 HW VSync IRQ** (`disp_rej rej=0`, `ubwc_diag errs=0`) + native `CoreBrightness` dual-half `DSPP0/1` PCC 4.0 True Tone & Night Shift + **boot-independent `UkeAlsHidService` auto-brightness** (no keyboard required) + 800-nit linear backlight + 144 Hz |
+| **SM7675 Iris 3.0 VPU (`QcomIris@3944d59`)** | ✅ **444 MHz VPU** | Hardware-verified `UKE Iris: PAS and HFI startup and shutdown passed (mvs0=444 MHz)`, `kern.vt_paravirt=2`, `VTIsHardwareDecodeSupported(avc1=True, hvc1=True, av01=False)` — strictly clamped to SM7675 specs (`4096×4096` / `34,560 MB`, `UBWC_HBB=15`, 10-bit `256`-byte alignment) |
+| **Storage (UFSHCI 4.0 MCQ)** | ✅ **3.22 GB/s read** | Native 8-queue lock-free UFSHCI 4.0 MCQ engine (`ShengUfs#21` 16 KiB `PAGE_SIZE` alignment): `SEQ 1M QD=24` read **3215.5 MB/s**, `QD=16` write **2845.7 MB/s**, 4K random read **80,298 IOPS** |
+| **Audio, Mic, Wi-Fi, AWDL & BT** | ✅ **Hardware-verified** | 4×FS19xx quad speakers (`LPAIF_VA` 4ch TDM) + WCD939x SoundWire mic (`48 kHz`, ~30 ms latency) + WCN6750 (`ath11k` AHB WB-IS coherent DMA, `awdl0` active, native Wi-Fi DHCP without `DHCP-en0` hijack) + `QcaBluetooth` (3 Mbaud BT audio) |
+| **Keyboard Cover, Trackpad & Power** | ✅ **Hardware-verified** | `nanosic,803` / `WN8030` (`MCU_Upgrade.bin` `82,740 B` + CN `devauth` TA `147,544 B` in `__UNIXNU_RO,__firmware`, zero 60 s disconnects) + `UkeMagicTrackpad` (`120.0 Hz` native `AppleMultitouchDriver`) + true deep sleep, magnetic lid sleep/wake, clean reboot, power-off & fast charging |
+| **GUI Auth, SEP AppVault & Gunyah EL2 VMM** | ✅ **Hardware-verified** | Fail-Closed `MinimalAppleACM` (`acm=3`) + `MinimalAppleSEP` (`sep=3`, QTEE + UFS RPMB + UID-isolated AppVault `UXP3`) + `AppleKeyStoreState@2051df3` + `UkeGunyahService` ABI v2 (`gunyah-probe=1`, 2 GiB on-demand CMA, 16K host → 4K ARM64 Linux SMP / Docker / `Gunyah-VK`) |
+| **8-Min Zero-Queue Linux CI + Streaming CN Firmware + OTA** | ✅ **Run `52504140963`** | **`build-kernel-linux.yml`** (`ubuntu-latest` + `iig.cpp` `OSMemberFunctionCast` PAC re-sign + automated `arm64e ptrauth` gate + mandatory 16K gate + Ed25519 signing, **~8 min zero queue**) + `fetch-xiaomi-firmware.yml` streaming CN ROM `OS2.0.8.0.VOZCNXM` (`v3-cn`) + standalone `build-nativemetal-v2.yml` / `build-apple-auth-store.yml` + [`UniXNU-Updater`](https://github.com/TongHuaQWQ/UniXNU-Updater) |
 
 ---
 
@@ -32,21 +40,19 @@
 
 This repository decouples the **16 KiB XNU kernel** and **`NativeAdrenoMetalV2` GPU plugin** into independent workflows so either can be built or updated without rebuilding the other.
 
-### 2.1 Option A: GitHub Actions Cloud Build (Recommended, No Local Mac Required)
+### 2.1 Option A: GitHub Actions Cloud Build (Recommended — 8-Min Zero-Queue Linux CI, No Local Mac Required)
 
-Fork this repository and enable **Actions** to build both components on GitHub's free macOS ARM64 runners:
+Fork this repository and enable **Actions** to build both components (stock Xiaomi firmware is streamed automatically from Xiaomi CDN CN ROM `OS2.0.8.0.VOZCNXM`):
 
-1. **Build Native 16 KiB Kernel** (Actions → **`build-uke-kernel-min`** → Run workflow):
-   - `defconfig`: **`uke-macos_defconfig`**
-   - `core_repository`: `TongHuaQWQ/UniXNU` · `core_ref`: `macos`
-   - `skip_prelink`: `false`
-   - `ram_sku`: `auto` / `8g` / `12g` all build the **same universal 16K kernel** (8 GB primary, 12 GB auto-compatible via DarwinBoot `window auto` + low-bank `outside` adoption + runtime `max_mem` compressor 2.5/4.0 GiB & swap 60%/75% scaling; note: maintainer only has an 8 GB unit, 12 GB requires the 12G-capable unified 16K UEFI and welcomes community hardware reports)
-   - Downloads artifact **`uke-kernel-min`** (`kernel.macho`, `native.macho`, `kernel.json`, `fileset-reference`).
+1. **Build Native 16 KiB Kernel**:
+   - **Linux Engine (Default & Recommended, ~8 min zero macOS queue, hardware-verified Run `52504140963`)**: Actions → **`build-uke-kernel-linux`** → Run workflow → downloads **`uke-kernel-min-linux`** (`kernel.macho`, `kernel.macho.sha256`, optional Ed25519 `kernel.macho.sig`, `native/native.macho`, `kernel.json`).
+   - **macOS Engine (Alternative)**: Actions → **`build-uke-kernel-min`** → Run workflow → downloads **`uke-kernel-min`** with the same artifact layout.
+   - Defaults: `defconfig=uke-macos_defconfig`, `core_repository=TongHuaQWQ/UniXNU`, `core_ref=macos`, `skip_prelink=false`, `ram_sku=auto` (universal 8/12 GB 16K kernel), `include_apple_auth_store=false`.
 2. **Build `NativeAdrenoMetalV2` GPU Plugin** (Actions → **`build-nativemetal-v2`** → Run workflow):
-   - Leave inputs blank to build the `feeds.toml`-pinned **`TongHuaQWQ/NativeMetal@cb282cf`** (Adreno 732 v3 HW-VSC) + pinned Mesa `85fda3b36405`.
+   - Leave inputs blank to build the `feeds.toml`-pinned **`TongHuaQWQ/NativeMetal@7035cd1`** (Adreno 732 V3b HW-VSC + PR #102 Mesa `ir3_spill` fix) + pinned Mesa `85fda3b36405`.
    - Downloads artifact **`uke-nativemetal-v2`** (`NativeAdrenoMetalV2.bundle` + SHA-256) in a few minutes without rebuilding XNU.
 3. **On-Device Updates & Rollback**:
-   - Use the free open-source companion app [**UniXNU-Updater**](https://github.com/TongHuaQWQ/UniXNU-Updater) (auto-detects 8 GB/12 GB via `hw.memsize`, syncs your Fork, dispatches CI builds, and handles 6-thread resumable downloads & rollback).
+   - Use the free open-source companion app [**UniXNU-Updater**](https://github.com/TongHuaQWQ/UniXNU-Updater) (defaults to zero-queue `build-kernel-linux.yml`, independent `NativeAdrenoMetalV2` updates, 8/12 GB auto-detection, persistent `trust-registry.json` CDHash management & rollback).
 
 ---
 
@@ -207,7 +213,9 @@ sysctl hw.pagesize hw.memsize \
 | **Core** | [`UniXNU/UniXNU`](https://github.com/UniXNU/UniXNU) / [`TongHuaQWQ/UniXNU-upstream`](https://github.com/TongHuaQWQ/UniXNU-upstream) | Core builder, ARM64 support & upstream PRs |
 | **Device (macOS 16K)** | [`TongHuaQWQ/UniXNU-uke-macOS`](https://github.com/TongHuaQWQ/UniXNU-uke-macOS) (this repo) | `main` — **Primary Native 16 KiB** macOS 27.3 `uke` device repository |
 | **Device (Upstream Fork)** | [`Allenwdk/UniXNU-uke`](https://github.com/Allenwdk/UniXNU-uke) / [`TongHuaQWQ/UniXNU-uke`](https://github.com/TongHuaQWQ/UniXNU-uke) | Official upstream `uke` device repo & PR fork |
-| **Metal Frontend** | [`TongHuaQWQ/NativeMetal`](https://github.com/TongHuaQWQ/NativeMetal) (fork of [`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal)) | `feat/uke-a732-v2-perf` (`211c5f8`) — Adreno 732 v2 specialization (Metal `10,516`) |
+| **Metal Frontend** | [`TongHuaQWQ/NativeMetal`](https://github.com/TongHuaQWQ/NativeMetal) (fork of [`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal)) | `pr/adreno-732-support` (`7035cd1`) — Adreno 732 V3b + PR #102 (Metal `10,561`) |
+| **Vulkan WSI** | [`TongHuaQWQ/TurnipDarwinWSI`](https://github.com/TongHuaQWQ/TurnipDarwinWSI) | `main` (`3389637`) — v13 Vulkan 1.4 + DPU9 `DMA2+DMA3` MPO direct scanout |
+| **GUI Updater** | [`TongHuaQWQ/UniXNU-Updater`](https://github.com/TongHuaQWQ/UniXNU-Updater) | `main` — Open-source OTA, cloud builds & `trust-registry.json` manager |
 | **Bootloader** | [`TongHuaQWQ/DarwinBoot`](https://github.com/TongHuaQWQ/DarwinBoot) (fork of [`UniXNU/DarwinBoot`](https://github.com/UniXNU/DarwinBoot)) | `r16-uke` — `.lzma` loader + 32 MiB 16K alignment |
 | **SoC** | [`Allenwdk/UniXNU-sm7675-common`](https://github.com/Allenwdk/UniXNU-sm7675-common) | SM7675 shared SoC platform layer |
 

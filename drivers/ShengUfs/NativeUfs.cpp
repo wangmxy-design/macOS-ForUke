@@ -2295,6 +2295,250 @@ extern "C" int native_ufs_part_read (uint32_t lun, uint64_t lba, uint32_t blocks
   return 1;
 }
 
+#include "../../package/UkeOtaGpt.h"
+
+static int ufsOtaProbeReadCb (uint32_t lun, uint64_t lba, uint32_t blocks, void *dst, void *)
+{
+  return native_ufs_part_read (lun, lba, blocks, dst);
+}
+
+// Opens or closes the strictly whitelisted LUN 4 inactive boot/vendor_boot write window.
+// Re-reads and validates LUN 4 GPT CRC32 independently before allowing any write.
+extern "C" int native_ufs_ota_set_window (uint64_t first_lba, uint64_t blocks)
+{
+  if (first_lba == 0 && blocks == 0) {
+    gOtaWindowOpen = false;
+    gOtaWindowFirst = 0;
+    gOtaWindowBlocks = 0;
+    return 1;
+  }
+  if (!gHost.ready || first_lba < 64ULL || blocks == 0 || blocks > 24576ULL) return 0;
+  uint8_t *scratch = static_cast<uint8_t *> (IOMalloc (UKE_OTA_GPT_SECTOR_BYTES));
+  if (!scratch) return 0;
+  uke_ota_slots_t slots;
+  const int rc = uke_ota_probe_lun (UKE_OTA_LUN_BOOT, ufsOtaProbeReadCb, nullptr, scratch, &slots);
+  IOFree (scratch, UKE_OTA_GPT_SECTOR_BYTES);
+  if (rc != 0 || !slots.header_crc_ok || !slots.entries_crc_ok) return 0;
+  if ((slots.target_slot != 'a' && slots.target_slot != 'b') || slots.active_slot == slots.target_slot) return 0;
+
+  const uke_ota_part_t &tb = (slots.target_slot == 'b') ? slots.boot_b : slots.boot_a;
+  const uke_ota_part_t &tv = (slots.target_slot == 'b') ? slots.vendor_boot_b : slots.vendor_boot_a;
+  const bool matchBoot = (tb.found && !tb.active && tb.first_lba == first_lba && tb.blocks == blocks);
+  const bool matchVb   = (tv.found && !tv.active && tv.first_lba == first_lba && tv.blocks == blocks);
+  if (!matchBoot && !matchVb) return 0;
+
+  gOtaWindowFirst = first_lba;
+  gOtaWindowBlocks = blocks;
+  gOtaWindowOpen = true;
+  return 1;
+}
+
+extern "C" int native_ufs_ota_write_lun4 (uint64_t lba, uint32_t blocks, const void *src)
+{
+  if (!gHost.ready || !src || !blocks || !hostInOtaWindow (lba, blocks)) return 0;
+  while (blocks) {
+    uint32_t chunk = blocks > kXferMax / 4096 ? static_cast<uint32_t> (kXferMax / 4096) : blocks;
+    if (hostOtaWrite4kLun4 (lba, chunk, src, true) != kIOReturnSuccess) return 0;
+    src = static_cast<const uint8_t *> (src) + chunk * 4096ULL;
+    lba += chunk;
+    blocks -= chunk;
+  }
+  return 1;
+}
+
+extern "C" int native_ufs_ota_sync_lun4 (void)
+{
+  return gHost.ready && hostSyncCacheLun4 () == kIOReturnSuccess;
+}
+
+// JEDEC UFS Query Request: Read / Write Attribute idn=0x00 (bBootLunEn: 1=LUN1/SlotA, 2=LUN2/SlotB).
+// Hard-guarded so only values 1 or 2 can ever be written (never 0, which disables UFS boot!).
+extern "C" int native_ufs_ota_get_boot_lun (uint32_t *out_lun)
+{
+  if (!out_lun || !__atomic_load_n (&gHost.ready, __ATOMIC_ACQUIRE) || gHost.poisoned || !gSlotLock) return -1;
+  bool pooled = false;
+  const UfsSlot slot = hostSlotTake (&pooled);
+  IOReturn status = kIOReturnNotReady;
+  uint32_t val = 0;
+  if (hostClearUcd (slot)) {
+    const uint8_t tag = static_cast<uint8_t> (slot.entry);
+    uint8_t *ucd = slot.ucd;
+    ucd[0] = 0x16;   // QUERY REQUEST
+    ucd[3] = tag;
+    ucd[5] = 0x01;   // Standard Read Request
+    ucd[12] = 0x03;  // READ ATTRIBUTE
+    ucd[13] = 0x00;  // idn = bBootLunEn
+    ucd[14] = 0x00;
+    ucd[15] = 0x00;
+    uint32_t ocs = 0xf;
+    status = hostSubmit (slot, 0, 0, 200000, &ocs);
+    if (status == kIOReturnSuccess) status = hostResponseHeader (slot, 0x36, 0, tag);
+    if (status == kIOReturnSuccess) {
+      const uint8_t *rsp = ucd + kRspOffset;
+      if (rsp[12] != 0x03 || rsp[13] != 0x00 || rsp[6] != 0x00) {
+        status = kIOReturnError;
+      } else {
+        val = (uint32_t (rsp[20]) << 24) | (uint32_t (rsp[21]) << 16) | (uint32_t (rsp[22]) << 8) | uint32_t (rsp[23]);
+      }
+    }
+  }
+  hostSlotGive (slot, pooled);
+  if (status != kIOReturnSuccess) return -1;
+  *out_lun = val;
+  return 0;
+}
+
+static int ufsOtaSetBootLun (uint32_t lun_val)
+{
+  if ((lun_val != 1U && lun_val != 2U) || !__atomic_load_n (&gHost.ready, __ATOMIC_ACQUIRE) || gHost.poisoned || !gSlotLock) {
+    return -1;
+  }
+  bool pooled = false;
+  const UfsSlot slot = hostSlotTake (&pooled);
+  IOReturn status = kIOReturnNotReady;
+  if (hostClearUcd (slot)) {
+    const uint8_t tag = static_cast<uint8_t> (slot.entry);
+    uint8_t *ucd = slot.ucd;
+    ucd[0] = 0x16;   // QUERY REQUEST
+    ucd[3] = tag;
+    ucd[5] = 0x81;   // Standard Write Request
+    ucd[12] = 0x04;  // WRITE ATTRIBUTE
+    ucd[13] = 0x00;  // idn = bBootLunEn
+    ucd[14] = 0x00;
+    ucd[15] = 0x00;
+    ucd[20] = 0x00;
+    ucd[21] = 0x00;
+    ucd[22] = 0x00;
+    ucd[23] = static_cast<uint8_t> (lun_val);
+    uint32_t ocs = 0xf;
+    status = hostSubmit (slot, 0, 0, 200000, &ocs);
+    if (status == kIOReturnSuccess) status = hostResponseHeader (slot, 0x36, 0, tag);
+    if (status == kIOReturnSuccess) {
+      const uint8_t *rsp = ucd + kRspOffset;
+      if (rsp[12] != 0x04 || rsp[13] != 0x00 || rsp[6] != 0x00) status = kIOReturnError;
+    }
+  }
+  hostSlotGive (slot, pooled);
+  if (status != kIOReturnSuccess) return -1;
+  uint32_t verify = 0;
+  return (native_ufs_ota_get_boot_lun (&verify) == 0 && verify == lun_val) ? 0 : -2;
+}
+
+// Atomic, self-verified LUN 4 dual-GPT A/B operation:
+//   op == 1 (UKE_OTA_GPT_OP_MARK_SUCCESSFUL): mark active boot/vendor_boot as successful=1, tries=7, unbootable=0
+//   op == 2 (UKE_OTA_GPT_OP_SWITCH_SLOT): verify target slot ANDROID!+VNDRBOOT magic, swap TypeGUIDs + update A/B flags
+// Writes backup GPT first, syncs, then writes primary GPT, syncs, and verifies both headers/entries CRC32 on readback.
+extern "C" int native_ufs_ota_gpt_op (int op)
+{
+  if (!gHost.ready || (op != UKE_OTA_GPT_OP_MARK_SUCCESSFUL && op != UKE_OTA_GPT_OP_SWITCH_SLOT)) return -1;
+  const size_t totalBuf = UKE_OTA_GPT_SECTOR_BYTES * 2U + UKE_OTA_GPT_ENTRIES_BUF_BYTES * 2U;
+  uint8_t *mem = static_cast<uint8_t *> (IOMalloc (totalBuf));
+  if (!mem) return -2;
+  uint8_t *priHdr = mem;
+  uint8_t *bakHdr = mem + UKE_OTA_GPT_SECTOR_BYTES;
+  uint8_t *priEnt = mem + UKE_OTA_GPT_SECTOR_BYTES * 2U;
+  uint8_t *bakEnt = priEnt + UKE_OTA_GPT_ENTRIES_BUF_BYTES;
+  int rc = 0;
+  uint32_t npart = 0, esz = 0, priEcrc = 0, entSectors = 0;
+  uint32_t bnpart = 0, besz = 0, bakEcrc = 0;
+  uint32_t curBootLun = 0, tgtBootLun = 0;
+  uint64_t priElba = 0, bakLba = 0, bakElba = 0, bakPriLba = 0;
+  size_t entBytes = 0;
+
+  uke_ota_slots_t slots;
+  if (uke_ota_probe_lun (UKE_OTA_LUN_BOOT, ufsOtaProbeReadCb, nullptr, priHdr, &slots) != 0 ||
+      !slots.header_crc_ok || !slots.entries_crc_ok) {
+    rc = -3;
+    goto done;
+  }
+
+  // Re-read primary & backup GPT headers and entries, verifying both independently.
+  if (!native_ufs_part_read (UKE_OTA_LUN_BOOT, 1ULL, 1U, priHdr)) { rc = -4; goto done; }
+  if (!uke_ota_validate_gpt_header (priHdr, 1ULL, &npart, &esz, &priElba, &bakLba, &priEcrc)) { rc = -5; goto done; }
+  entSectors = (npart * esz + UKE_OTA_GPT_SECTOR_BYTES - 1U) / UKE_OTA_GPT_SECTOR_BYTES;
+  if (priElba != 2ULL || entSectors == 0 || entSectors > UKE_OTA_GPT_MAX_ENTRY_SECTORS || bakLba <= entSectors + 64ULL) {
+    rc = -6;
+    goto done;
+  }
+  if (!native_ufs_part_read (UKE_OTA_LUN_BOOT, bakLba, 1U, bakHdr)) { rc = -7; goto done; }
+  if (!uke_ota_validate_gpt_header (bakHdr, bakLba, &bnpart, &besz, &bakElba, &bakPriLba, &bakEcrc) ||
+      bnpart != npart || besz != esz || bakPriLba != 1ULL ||
+      bakElba >= bakLba || (bakLba - bakElba) < entSectors || (bakLba - bakElba) > 16ULL) {
+    rc = -8;
+    goto done;
+  }
+  if (!native_ufs_part_read (UKE_OTA_LUN_BOOT, priElba, entSectors, priEnt)) {
+    rc = -9;
+    goto done;
+  }
+  entBytes = static_cast<size_t> (npart) * static_cast<size_t> (esz);
+  if (uke_ota_compute_crc32 (priEnt, entBytes) != priEcrc) {
+    rc = -10;
+    goto done;
+  }
+
+  // Hard safety gate before switching active slot: verify target slot actually contains valid boot + vendor_boot headers,
+  // and verify UFS bBootLunEn is readable and currently 1 (Slot A) or 2 (Slot B).
+  if (op == UKE_OTA_GPT_OP_SWITCH_SLOT) {
+    if (native_ufs_ota_get_boot_lun (&curBootLun) != 0 || (curBootLun != 1U && curBootLun != 2U)) {
+      rc = -18;
+      goto done;
+    }
+    tgtBootLun = (slots.target_slot == 'b') ? 2U : 1U;
+    const uke_ota_part_t &tb = (slots.target_slot == 'b') ? slots.boot_b : slots.boot_a;
+    const uke_ota_part_t &tv = (slots.target_slot == 'b') ? slots.vendor_boot_b : slots.vendor_boot_a;
+    if (!tb.found || !tv.found || tb.active || tv.active) { rc = -11; goto done; }
+    if (!native_ufs_part_read (UKE_OTA_LUN_BOOT, tb.first_lba, 1U, bakEnt) ||
+        !uke_ota_check_image_magic (UKE_OTA_PART_BOOT, bakEnt, UKE_OTA_GPT_SECTOR_BYTES)) {
+      rc = -12;
+      goto done;
+    }
+    if (!native_ufs_part_read (UKE_OTA_LUN_BOOT, tv.first_lba, 1U, bakEnt) ||
+        !uke_ota_check_image_magic (UKE_OTA_PART_VENDOR_BOOT, bakEnt, UKE_OTA_GPT_SECTOR_BYTES)) {
+      rc = -13;
+      goto done;
+    }
+  }
+
+  if (uke_ota_mutate_dual_gpt (static_cast<uke_ota_gpt_op_t> (op), &slots, priHdr, bakHdr, priEnt, npart, esz) != 0) {
+    rc = -14;
+    goto done;
+  }
+
+  // Write backup GPT first (entries then header) + sync, then primary GPT (entries then header) + sync.
+  if (hostOtaWriteGptLun4 (bakElba, entSectors, priEnt) != kIOReturnSuccess ||
+      hostOtaWriteGptLun4 (bakLba, 1U, bakHdr) != kIOReturnSuccess ||
+      hostSyncCacheLun4 () != kIOReturnSuccess) {
+    rc = -15;
+    goto done;
+  }
+  if (hostOtaWriteGptLun4 (priElba, entSectors, priEnt) != kIOReturnSuccess ||
+      hostOtaWriteGptLun4 (1ULL, 1U, priHdr) != kIOReturnSuccess ||
+      hostSyncCacheLun4 () != kIOReturnSuccess) {
+    rc = -16;
+    goto done;
+  }
+
+  // Final readback verification of primary GPT.
+  if (uke_ota_probe_lun (UKE_OTA_LUN_BOOT, ufsOtaProbeReadCb, nullptr, priHdr, &slots) != 0 ||
+      !slots.header_crc_ok || !slots.entries_crc_ok) {
+    rc = -17;
+    goto done;
+  }
+
+  // Switch UFS bBootLunEn (1=LUN1/xbl_a, 2=LUN2/xbl_b) to match Qualcomm fastboot set_active / qbootctl.
+  if (op == UKE_OTA_GPT_OP_SWITCH_SLOT) {
+    if (ufsOtaSetBootLun (tgtBootLun) != 0) {
+      rc = -19;
+      goto done;
+    }
+  }
+
+done:
+  IOFree (mem, totalBuf);
+  return rc;
+}
+
 // Runtime UFS descriptor read and RPMB well-known LUN (0xC4) SCSI transport for QTEE listener 0x2000.
 extern "C" int native_ufs_query_desc (uint8_t idn, uint8_t index, void *dst, uint32_t max_bytes, uint32_t *actual_bytes)
 {

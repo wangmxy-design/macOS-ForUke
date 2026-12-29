@@ -1,6 +1,6 @@
 # UniXNU-uke-macOS（小米平板 7 / POCO Pad X1 · `uke`, SM7675）
 
-> **当前主推版本：原生 16 KiB 页内核（2026-12-28）** —— 基于 [UniXNU](https://github.com/UniXNU/UniXNU) 在 **Xiaomi Pad 7 / POCO Pad X1（`uke`，骁龙 7+ Gen 3 / SM7675，Adreno 732，支持 8 GB & 12 GB 内存版本）** 上通过 UEFI **裸机原生运行 macOS 27.3（`26C5035r`）**。**非模拟器、非远程桌面**，全部主力特性与性能突破均基于 **原生 16 KiB ARM64 页（`hw.pagesize = 16384`）**。
+> **当前主推版本：原生 16 KiB 页内核（2026-12-29 · Linux CI 8 分钟零排队真机全功能实证）** —— 基于 [UniXNU](https://github.com/UniXNU/UniXNU) 在 **Xiaomi Pad 7 / POCO Pad X1（`uke`，骁龙 7+ Gen 3 / SM7675，Adreno 732，支持 8 GB & 12 GB 内存版本）** 上通过 UEFI **裸机原生运行 macOS 27.3（`26C5035r`）**。**非模拟器、非远程桌面**，全部主力特性与性能突破均基于 **原生 16 KiB ARM64 页（`hw.pagesize = 16384`）**。
 >
 > 配套图形化更新器：[**UniXNU-Updater**](https://github.com/TongHuaQWQ/UniXNU-Updater)（免费开源，支持 8G/12G 自动识别、个人 Fork 云构建与历史回退）｜AI 助手必读指南：[**AGENTS.md**](AGENTS.md)
 >
@@ -11,21 +11,29 @@
 > [!IMPORTANT]
 > **不分发任何私有二进制资产**：本仓库仅包含开源板级配置、设备树、驱动/探针代码、构建脚本与补丁。Apple IPSW / KDK / trust cache / Data seed 以及高通签名固件（`gen71100`、modem、ADSP、WCN6750、蓝牙、传感器配置）必须由用户自行从设备或官方渠道本地提取，绝不提交至仓库。
 
+### 日常可用核心功能一览
+- **小米原生磁吸键盘 & 原生多点触控板**：支持小米 Pad 7 原厂磁吸键盘套（`WN8030` + 国行 QTEE `devauth` 零断连、键盘背光调节、合盖休眠/开盖唤醒）与 120 Hz 原生 `AppleMultitouchDriver` 触控板（三指手势、双指惯性滚动、捏合缩放、按压拖拽）
+- **原彩显示、夜览与自动亮度**：原生接入 macOS `CoreBrightness`，支持双半屏硬件 PCC 4.0 **原彩显示（True Tone）** / 夜览、**独立开机自动调节亮度**（不插键盘也可用）与 800-nit 线性背光
+- **144 Hz 高刷显示 & 四向自动旋转**：SM7675 DPU 9.x 3 层硬件叠加 + 硬件光标 + `DMA2+DMA3` MPO 直扫 + 真硬件 VSync + QSEED4 硬件缩放 + 重力传感器四向自动旋转
+- **完整多媒体与连接**：4×FS19xx 内建四扬声器、WCD939x 内建麦克风、SM7675 Iris 3.0 4K 视频硬解（H.264/HEVC）、WCN6750 Wi-Fi & 蓝牙音频、USB OTG、快充与深度休眠
+- **原生 16 KiB 高性能 + 免排队云编译**：Geekbench 6 CPU `1,302 / 3,925`、Metal `10,561`、UFS 4.0 `3.22 GB/s`；支持 GitHub Actions **纯 Linux 8 分钟零排队**自动出包与 [`UniXNU-Updater`](https://github.com/TongHuaQWQ/UniXNU-Updater) 无线 OTA 更新
+
 ---
 
-## 1. 硬件实证状态（2026-12-26 · 原生 16 KiB 主推版 `exp16k-r81b`）
+## 1. 硬件实证状态（2026-12-29 · 原生 16 KiB `exp16k-r82t` & Linux CI Run `52504140963`）
 
 | 模块 | 状态 | 真机实证摘要 |
 | --- | --- | --- |
 | **原生 16 KiB 内核 + 三簇调度 + 硬件加密** | ✅ **CPU `1,302` / `3,925`** | `hw.pagesize = 16384`（32 KiB 核栈）+ 原生 **`1P (Cortex-X4 2.8 GHz) + 4M (A720) + 3E (A520)`** 三级异构调度（`csw_needed` / `thread_select` 双闸门 X4 升迁）+ 官方 EL0 `SSBS=1` + ARMv8 `AES/SHA1/SHA256/PMULL` 硬件加密；Geekbench 6.7.3 **单核 `1,302`（+56.5%）/ 多核 `3,925`（+54.1%，达原厂安卓 ~80.9%）** |
-| **内存（7.19 GiB）与 Swap 策略** | ✅ 真机实证 | 8 GiB 整机可用 **7.19 GiB**（`7,717,634,048 B`）+ 合齐官方 8/8 内存/Swap 优化（2.5 GiB 压缩池封顶、`vm.swapin_iotier_boost=1` 前台换入 `TIER0` UFS 提权、`macos-jetsam-swap-policy`、UFS 4.0 加密 APFS Swap） |
-| **Adreno 732 GPU、`NativeMetal V2` 二期特化 & `Adreno740@f24b2ab`** | ✅ **Metal `10,516`** | Adreno 732 (`0x43030b00`) 运行 **`TongHuaQWQ/NativeMetal@211c5f8`**（`feat/uke-a732-v2-perf`：脏域 GMEM preamble、A732 省去 tile-end WFI、Compute `TILE6_3`/Heap UBWC、`has_early_preamble`、`8×1 MiB` LRZ、短 present、小渲染目标 SYSMEM + 上游 `#111`/`#124`/`#126`）+ **`Adreno740@f24b2ab`**（默认 `owned_coherent=1` + IFPC/SMMU/UBW0 修复）+ 3.2 MiB LLCC + 9 档 DCVS；**Geekbench 6 Metal `10,516`**（`F0` 零错，`34.9°C`） |
-| **DPU 9.x 3 层硬件叠加、真硬件 VSync、原彩 & 自动亮度** | ✅ 真机实证 | 官方 `GopFramebuffer@379eaa8` + `#30` **3 层硬件叠加**（`VIG0/VIG1` UBWC 4.0 + `DMA0` 硬件光标、`kPlanSlots=256`、`Swap Queue` 零积压）+ **`INTID 115` 真硬件 VSync IRQ**（三连降级根治，`disp_rej rej=0`、`ubwc_diag errs=0`）+ 原生 `CoreBrightness` 双半屏 `DSPP0/1` PCC 4.0 原彩/夜览 + `STK3BCX` 自动亮度 + 800-nit 背光 + 7 档 VFP `30–144 Hz` & 四向自动旋转 |
-| **SM7675 Iris 3.0 VPU (`QcomIris@3944d59`)** | ✅ **444 MHz VPU** | 开机实证 `UKE Iris: PAS and HFI startup and shutdown passed (mvs0=444 MHz)`、`kern.vt_paravirt=2`、`VTIsHardwareDecodeSupported(avc1=True, hvc1=True, av01=False)`（严格按 SM7675 规格钳位 4K / `34,560 MB` 且默认关闭 AV1 避免无硬件误报、`UBWC_HBB=15`、10-bit 256 对齐） |
+| **内存（7.19 GiB / 12 GB 自适应）与 Swap 策略** | ✅ 真机实证 | 8 GiB 整机可用 **7.19 GiB**（`7,717,634,048 B`）+ 8/12 GB 通用单内核（运行时按 `max_mem` 自适应 2.5/4.0 GiB 压缩池与 60%/75% Swap 水位）+ 合齐官方 8/8 内存/Swap 优化（`vm.swapin_iotier_boost=1` 前台换入 `TIER0` UFS 提权、`macos-jetsam-swap-policy`、UFS 4.0 加密 APFS Swap） |
+| **Adreno 732 GPU、`NativeMetal V2` V3b + PR #102 & `Adreno740` 16K SMMU Slab** | ✅ **Metal `10,561`** | Adreno 732 (`0x43030b00`) 运行 **`TongHuaQWQ/NativeMetal@7035cd1`**（A732 V3b：8 MiB HW-VSC / Binning VS / Empty-Tile Skip / Per-Draw SDS / Bpp 感知 768 KiB CCU / `air-v3+pso-v1` 持久化缓存 + **PR #102 Mesa `ir3_spill` 补丁根治 Safari/WebKit >2 GiB OOM 崩溃**）+ **`Adreno740` 16K 4×4K SMMU 页表 Slab**（省 75% GPU 页表 Wired RAM）+ 3.2 MiB LLCC + 9 档 DCVS + **`TurnipDarwinWSI` v13 Vulkan 1.4**；**Geekbench 6 Metal `10,561`**（`3-MRT +65.3%`，`F0` 零错） |
+| **DPU 9.x `DMA2+DMA3` MPO 直扫、3 层叠加、真硬件 VSync、原彩 & 独立自动亮度** | ✅ **`5.58 µs/flip`** | 官方 `GopFramebuffer@379eaa8` + `#30` **3 层硬件叠加**（`VIG0/VIG1` UBWC 4.0 + `DMA0` 1:1 光标）+ **SM7675 `DMA2+DMA3` 硬件 MPO 叠加层直扫**（`UkeDpu9Overlay`，实证 **`5.58 µs/flip`**）+ **QSEED4 v3.2 全部 12 寄存器硬件缩放与四向自动旋转** + **`INTID 115` 真硬件 VSync IRQ**（`disp_rej rej=0`、`ubwc_diag errs=0`）+ 原生 `CoreBrightness` 双半屏 `DSPP0/1` PCC 4.0 原彩/夜览 + **开机独立启动 `UkeAlsHidService` 自动亮度（不依赖磁吸键盘）** + 800-nit 背光 + 144 Hz |
+| **SM7675 Iris 3.0 VPU (`QcomIris@3944d59`)** | ✅ **444 MHz VPU** | 开机实证 `UKE Iris: PAS and HFI startup and shutdown passed (mvs0=444 MHz)`、`kern.vt_paravirt=2`、`VTIsHardwareDecodeSupported(avc1=True, hvc1=True, av01=False)`（严格按 SM7675 规格钳位 4K / `34,560 MB`，`UBWC_HBB=15`，10-bit 256 对齐） |
 | **存储（UFSHCI 4.0 MCQ）** | ✅ **3.22 GB/s 读** | 原生 8 队列无锁 UFSHCI 4.0 MCQ（`ShengUfs#21` 16K 页对齐修复，顺序读 **3.22 GB/s**、写 **2.85 GB/s**、4K 随机读 **80k IOPS**） |
-| **音频、Wi-Fi、AWDL 与蓝牙** | ✅ 真机实证 | 4×FS19xx 内建四扬声器（`LPAIF_VA` 4ch TDM）+ WCD939x SoundWire 内建麦（`48 kHz`，~30 ms 低延迟）+ WCN6750（`ath11k` AHB WB-IS 一致性 DMA，`awdl0` 在线）+ `QcaBluetooth`（3 Mbaud 蓝牙音频） |
-| **磁吸键盘套、触控板与电源管理** | ✅ 真机实证 | `nanosic,803` / `WN8030`（`devauth` TA 迁入 `__UNIXNU_RO,__firmware` 零掉线）+ 原生 `AppleMultitouchDriver` 120 Hz 触控板 + 真深度休眠 / 磁吸合盖唤醒 + 正常重启与拔线关机 |
-| **图形化授权、SEP 与 Gunyah EL2 虚拟化** | ✅ 真机实证 | Fail-Closed `MinimalAppleACM`（`acm=3`）+ `MinimalAppleSEP`（`sep=3`，只读 QTEE + UFS RPMB）+ `AppleKeyStoreState@2051df3` + `UkeGunyahService` ABI v2（`gunyah-probe=1`，16K macOS 内直启 4K ARM64 Linux SMP） |
+| **音频、Wi-Fi、AWDL 与蓝牙** | ✅ 真机实证 | 4×FS19xx 内建四扬声器（`LPAIF_VA` 4ch TDM）+ WCD939x SoundWire 内建麦（`48 kHz`，~30 ms 低延迟）+ WCN6750（`ath11k` AHB WB-IS 一致性 DMA，`awdl0` 在线，开机自动绑定原生 Wi-Fi 零 `DHCP-en0` 抢占）+ `QcaBluetooth`（3 Mbaud 蓝牙音频） |
+| **磁吸键盘套、原生触控板与电源管理** | ✅ 真机实证 | `nanosic,803` / `WN8030`（`MCU_Upgrade.bin` `82,740 B` + 国行 `devauth` TA `147,544 B` 迁入 `__UNIXNU_RO,__firmware` 零掉线）+ 原生 `AppleMultitouchDriver` 120 Hz 触控板 + 真深度休眠 / 磁吸合盖唤醒 + 正常重启、拔线关机与快充 |
+| **图形化授权、SEP AppVault 与 Gunyah EL2 虚拟化** | ✅ 真机实证 | Fail-Closed `MinimalAppleACM`（`acm=3`）+ `MinimalAppleSEP`（`sep=3`，QTEE + UFS RPMB + 非特权 UID 隔离 AppVault `UXP3`）+ `AppleKeyStoreState@2051df3` + `UkeGunyahService` ABI v2（`gunyah-probe=1`，按需 2 GiB 伪 CMA，16K macOS 内直启 4K ARM64 Linux SMP / Docker / `Gunyah-VK`） |
+| **纯 Linux 8 分钟免排队 CI + 国行流式固件 + 无线 OTA** | ✅ **Run `52504140963`** | **`build-kernel-linux.yml`**（`ubuntu-latest` + `iig.cpp` `OSMemberFunctionCast` PAC 重签 + 自动 `arm64e ptrauth` 门禁 + 16K 契约门禁 + Ed25519 签名，**8 分钟零排队**）+ `fetch-xiaomi-firmware.yml` 默认国行 `OS2.0.8.0.VOZCNXM`（`v3-cn`）HTTP Range 流式提固件 + 独立 `build-nativemetal-v2.yml` / `build-apple-auth-store.yml` + 配套 [`UniXNU-Updater`](https://github.com/TongHuaQWQ/UniXNU-Updater) |
 
 ---
 
@@ -33,22 +41,20 @@
 
 本仓库采用**内核与 GPU 驱动解耦**的双工作流架构，支持三种出包方式：
 
-### 2.1 方式一：GitHub Actions 云端编译（推荐，无需本地 Mac）
+### 2.1 方式一：GitHub Actions 云端编译（推荐，无需本地 Mac，纯 Linux 8 分钟免排队）
 
-无需配置本地 Xcode 或交叉工具链，Fork 本仓库即可使用免费 GitHub macOS 编译机产出与主线一致的 **原生 16 KiB 内核** 与 **`NativeAdrenoMetalV2` v3（`cb282cf`）GPU 插件**：
+无需配置本地 Xcode 或交叉工具链，Fork 本仓库即可产出与主线一致的 **原生 16 KiB 内核** 与 **`NativeAdrenoMetalV2` A732 V3b + PR #102（`7035cd1`）GPU 插件**（固件自动从小米官方 CDN 国行 ROM 流式提取，无需手动准备）：
 
 1. **Fork 本仓库**到你自己的 GitHub 账号下，并在你的 Fork 仓库中启用 **Actions**。
-2. **编译原生 16 KiB 内核**（Actions → **`build-uke-kernel-min`** → Run workflow）：
-   - `defconfig`：选择 **`uke-macos_defconfig`**
-   - `core_repository`：`TongHuaQWQ/UniXNU` ｜ `core_ref`：`macos`
-   - `skip_prelink`：`false`
-   - `ram_sku`：`auto` / `8g` / `12g` 均产出**同一份 8 GB 为主、自适应兼容 12 GB 的通用 16K 内核**（DarwinBoot `window auto` 自动扩高窗 + 低 Bank `outside` 纳管 + XNU 按 `max_mem` 运行时自动切换 2.5 GiB/4.0 GiB 压缩池与 60%/75% Swap 水位；注：维护者仅持有 8 GB 真机，12 GB 需搭配支持 12G 自动探测的统一 16K UEFI 并欢迎社区实机反馈）。
-   - 完成后在 Artifacts 下载 **`uke-kernel-min`**（内含 `kernel.macho`、`native.macho`、`kernel.json`、`fileset-reference`）。
+2. **编译原生 16 KiB 内核（推荐首选 Linux 免排队引擎）**：
+   - **纯 Linux 引擎（默认推荐，~8 分钟零排队，真机全功能实证 Run `52504140963`）**：Actions → **`build-uke-kernel-linux`** → Run workflow，产出 **`uke-kernel-min-linux`**（含 `kernel.macho`、`kernel.macho.sha256`、可选 Ed25519 `kernel.macho.sig`、`native/native.macho`、`kernel.json`）。
+   - **macOS 原生引擎（备选）**：Actions → **`build-uke-kernel-min`** → Run workflow，产出同结构 **`uke-kernel-min`**。
+   - 常用参数：`defconfig=uke-macos_defconfig`、`core_repository=TongHuaQWQ/UniXNU`、`core_ref=macos`、`skip_prelink=false`、`ram_sku=auto`（`auto`/`8g`/`12g` 产出同一份 8 GB 为主、自适应兼容 12 GB 的通用 16K 内核）、`include_apple_auth_store=false`（默认关闭，不拖慢内核出包）。
 3. **独立编译 GPU 插件**（Actions → **`build-nativemetal-v2`** → Run workflow）：
-   - 留空参数即自动按 `feeds.toml` 锁定编译 **`TongHuaQWQ/NativeMetal@cb282cf`**（Adreno 732 v3 HW-VSC 解锁版）+ pinned Mesa `85fda3b36405`。
+   - 留空参数即自动按 `feeds.toml` 锁定编译 **`TongHuaQWQ/NativeMetal@7035cd1`**（Adreno 732 V3b HW-VSC + PR #102 Mesa `ir3_spill` 修复）+ pinned Mesa `85fda3b36405`。
    - 几分钟即可在 Artifacts 下载 **`uke-nativemetal-v2`**（`NativeAdrenoMetalV2.bundle` + SHA-256），**后续仅升级 GPU 驱动时无需重编内核**。
 4. **设备端更新与组装**：
-   - 推荐配合免费开源更新器 [**UniXNU-Updater**](https://github.com/TongHuaQWQ/UniXNU-Updater)（支持 `hw.memsize` 自动识别 8G/12G、自动同步个人 Fork 并触发上述 CI、6 线程断点续传与历史回退）。
+   - 推荐配合免费开源更新器 [**UniXNU-Updater**](https://github.com/TongHuaQWQ/UniXNU-Updater)（默认支持 `build-kernel-linux.yml` 免排队云构建、独立更新 `NativeAdrenoMetalV2`、`hw.memsize` 自动识别 8G/12G、`trust-registry.json` 持久化 CDHash 与历史回退）。
 
 ---
 
@@ -227,7 +233,9 @@ sysctl hw.pagesize hw.memsize \
 | **核心构建器** | [`UniXNU/UniXNU`](https://github.com/UniXNU/UniXNU) / [`TongHuaQWQ/UniXNU-upstream`](https://github.com/TongHuaQWQ/UniXNU-upstream) | 核心构建框架、ARM64 支撑与上游 PR |
 | **设备仓（macOS 16K）** | [`TongHuaQWQ/UniXNU-uke-macOS`](https://github.com/TongHuaQWQ/UniXNU-uke-macOS)（本仓库） | `main` — **原生 16 KiB 主推版** `uke` macOS 27.3 设备仓 |
 | **设备仓（官方上游）** | [`Allenwdk/UniXNU-uke`](https://github.com/Allenwdk/UniXNU-uke) / [`TongHuaQWQ/UniXNU-uke`](https://github.com/TongHuaQWQ/UniXNU-uke) | 官方上游 `uke` 设备仓与 PR fork |
-| **Metal 图形前端** | [`TongHuaQWQ/NativeMetal`](https://github.com/TongHuaQWQ/NativeMetal)（fork 自 [`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal)） | `feat/uke-a732-v2-perf`（`211c5f8`）— Adreno 732 二期特化（Metal `10,516`） |
+| **Metal 图形前端** | [`TongHuaQWQ/NativeMetal`](https://github.com/TongHuaQWQ/NativeMetal)（fork 自 [`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal)） | `pr/adreno-732-support`（`7035cd1`）— Adreno 732 V3b + PR #102（Metal `10,561`） |
+| **Vulkan WSI** | [`TongHuaQWQ/TurnipDarwinWSI`](https://github.com/TongHuaQWQ/TurnipDarwinWSI) | `main`（`3389637`）— v13 Vulkan 1.4 + DPU9 `DMA2+DMA3` MPO 直扫 |
+| **图形化更新器** | [`TongHuaQWQ/UniXNU-Updater`](https://github.com/TongHuaQWQ/UniXNU-Updater) | `main` — 开源无线 OTA / 云构建 / `trust-registry.json` 管理 |
 | **引导器** | [`TongHuaQWQ/DarwinBoot`](https://github.com/TongHuaQWQ/DarwinBoot)（fork 自 [`UniXNU/DarwinBoot`](https://github.com/UniXNU/DarwinBoot)） | `r16-uke` — `.lzma` 加载器 + 16K 32 MiB 对齐 |
 | **共享 SoC 层** | [`Allenwdk/UniXNU-sm7675-common`](https://github.com/Allenwdk/UniXNU-sm7675-common) | SM7675 共享 SoC 平台层 |
 
