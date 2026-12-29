@@ -333,7 +333,17 @@ static void receive_report(void) {
 /* Returns nonzero while traffic moves (frames arrived or frames wait to be sent): the board then calls again at once instead of sleeping.
  * lx_pump's own result is no guide, every handler is offered a look on each call. */
 int nw_wifi_step(void) {
-  static unsigned last_frames; nw_wifi_control_poll(); lx_pump(); nw_mainline_run();
+  static unsigned last_frames;
+  const u64 _t0 = lx_now_ms();
+  nw_wifi_control_poll();
+  const u64 _t1 = lx_now_ms();
+  lx_pump();
+  const u64 _t2 = lx_now_ms();
+  nw_mainline_run();
+  const u64 _t3 = lx_now_ms();
+  if (_t3 - _t0 > 1000) lx_log(3, "UKEJOIN slow_step total=%llu poll=%llu pump=%llu run=%llu",
+      (unsigned long long)(_t3 - _t0), (unsigned long long)(_t1 - _t0),
+      (unsigned long long)(_t2 - _t1), (unsigned long long)(_t3 - _t2));
 #ifndef NW_PLATFORM_AHB
   wmi_stuck();
 #endif

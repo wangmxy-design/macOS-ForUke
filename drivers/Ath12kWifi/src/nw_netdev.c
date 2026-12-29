@@ -379,14 +379,17 @@ bool __netif_subqueue_stopped(const struct net_device *dev, u16 queue) {
 }
 int dev_close(struct net_device *dev) {
   if (!netif_running(dev)) return 0;
+  lx_log(3, "UKEJOIN dev_close: enter");
   notify_device(dev, NETDEV_GOING_DOWN);
+  lx_log(3, "UKEJOIN dev_close: going_down done");
   dev->running = false;
   if (dev->tx) {
     BUG_ON(dev->tx->active_queues);
     if (cancel_work_sync(&dev->tx->work)) dev_put(dev);
     tx_purge(dev);
   }
-  if (dev->netdev_ops && dev->netdev_ops->ndo_stop) dev->netdev_ops->ndo_stop(dev);
+  lx_log(3, "UKEJOIN dev_close: tx cancel done");
+  if (dev->netdev_ops && dev->netdev_ops->ndo_stop) { lx_log(3, "UKEJOIN dev_close: ndo_stop enter"); dev->netdev_ops->ndo_stop(dev); lx_log(3, "UKEJOIN dev_close: ndo_stop done"); }
   dev->stopped_queues = 0;
   dev->flags &= ~IFF_UP; notify_device(dev, NETDEV_DOWN); return 0;
 }

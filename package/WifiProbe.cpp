@@ -921,7 +921,16 @@ void wpssThread(void *, wait_result_t) {
         // path (zero controlSend calls, all INFO sessions timing out) and let
         // WMI dev_close/dev_open flood the HTC credit=1 channel. Reverted.
         static unsigned dbgTick;
-        for (;;) {uke_wifi_station_step(); if((dbgTick++ % 1000)==0) debugStats(); service(waitEvents(10));}
+        for (;;) {
+            const uint64_t t0 = uke_wpss_now_ms();
+            uke_wifi_station_step();
+            const uint64_t t1 = uke_wpss_now_ms();
+            if((dbgTick++ % 1000)==0) debugStats();
+            service(waitEvents(10));
+            const uint64_t t2 = uke_wpss_now_ms();
+            if (t2 - t0 > 1000) printf("UKEJOIN worker slow: total=%llu step=%llu wait=%llu\n",
+                (unsigned long long)(t2 - t0), (unsigned long long)(t1 - t0), (unsigned long long)(t2 - t1));
+        }
     }
     const char *smmuError = smmuRouteWlan();
     if (smmuError) printf("UKE WIFI: SMMU route failed: %s\n", smmuError);
