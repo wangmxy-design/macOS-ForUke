@@ -126,7 +126,7 @@ static void data_boundary(struct net_device *dev) {
   assert(before.dma_allocations == after.dma_allocations && after.live_dma + 2 == before.live_dma);
 }
 static int copy_message(void *source, void *target, size_t length) { memcpy(target, source, length); return 0; }
-static void scan_completed(void) { scan_completions++; }
+static void scan_completed(int success) { (void)success; scan_completions++; }
 static unsigned join_completions, signal_updates;
 static int join_result;
 static void joined(int result) { join_completions++; join_result = result; }

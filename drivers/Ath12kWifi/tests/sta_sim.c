@@ -121,7 +121,7 @@ static const struct ieee80211_ops ops = { .start = op_start, .add_interface = op
   .assign_vif_chanctx = op_assign, .unassign_vif_chanctx = op_unassign, .sta_state = op_state, .link_info_changed = op_link, .vif_cfg_changed = op_cfg, .set_key = op_setkey, .tx = op_tx };
 
 static int g_scan_done, g_conn_done = -1, g_rx_n; static u8 g_rx_eth[200]; static size_t g_rx_len;
-static void ev_scan(void) { g_scan_done++; }
+static void ev_scan(int success) { (void)success; g_scan_done++; }
 static void ev_conn(int r) { g_conn_done = r; }
 static void ev_lost(int r) { (void)r; }
 static void ev_rx(const u8 *e, size_t n) { g_rx_n++; g_rx_len = n; memcpy(g_rx_eth, e, n); }

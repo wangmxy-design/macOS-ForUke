@@ -12,6 +12,8 @@ struct nw_cfg80211_observer {
 };
 void nw_cfg80211_observe(const struct nw_cfg80211_observer *observer);
 struct net_device *nw_cfg80211_primary(void);
+int nw_cfg80211_scan_cache_updated(struct net_device *dev, int success);
+void nw_cfg80211_scan_cache_discard(void);
 /* Starting an attempt closes the old interface before changing its generation. */
 int nw_cfg80211_begin_attempt(void);
 int nw_cfg80211_set_power(int enabled);
