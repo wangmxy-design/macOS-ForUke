@@ -1,0 +1,52 @@
+name: build-uke-bt-userland
+
+on:
+  workflow_dispatch:
+    inputs:
+      stock_url:
+        description: 'Stock macOS bluetoothd URL'
+        required: false
+        default: 'https://github.com/wangmxy-design/macOS-ForUke/releases/download/bt-stock-20261230/bluetoothd'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Check out device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Download stock macOS 27.3 bluetoothd
+        env:
+          STOCK_URL: ${{ inputs.stock_url }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/bluetoothd" "$STOCK_URL"
+          shasum -a 256 "$RUNNER_TEMP/bluetoothd"
+
+      - name: Build signed BlueTool, patched bluetoothd and QcaBTType0.dylib
+        working-directory: device
+        run: |
+          set -euo pipefail
+          python3 drivers/QcaBluetooth/tools/build-userland.py out-bt \
+            --bluetoothd "$RUNNER_TEMP/bluetoothd" --os macos27
+          cat out-bt/report.json
+
+      - name: Upload Bluetooth userland artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-bt-userland
+          path: |
+            device/out-bt/bin/BlueTool
+            device/out-bt/bin/bluetoothd
+            device/out-bt/lib/QcaBTType0.dylib
+            device/out-bt/config/com.apple.BlueTool.plist
+            device/out-bt/report.json
+          if-no-files-found: error
+          retention-days: 14
