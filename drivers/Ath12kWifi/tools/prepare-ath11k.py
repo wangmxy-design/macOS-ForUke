@@ -933,6 +933,50 @@ static void ath11k_mac_trace_ht_he_bandwidth(struct ath11k *ar)
     return (hashlib.sha256(path.read_bytes()).hexdigest(), hashlib.sha256(wmi.read_bytes()).hexdigest())
 
 
+def patch_regd_chan_wait(output: Path):
+    '''Do not block the single Wi-Fi executor on the firmware 11D/scan waits.
+
+    ath11k_regd_update_chan_list_work waits up to 20 seconds for a firmware 11D
+    scan and again for a hardware scan to finish. Linux runs that on its
+    workqueue thread; this board's one executor also serves the Apple scan and
+    join requests, so both waits stalled Auto-Join past its 10 second timeout.
+    The old code already sent the channel list after timing out; send it
+    immediately and report which state would have waited.
+    '''
+    path = output / 'reg.c'
+    text = path.read_text()
+    old_decl = """\tstruct scan_chan_list_params *params;
+\tstruct list_head local_update_list;
+\tint left;
+
+\tINIT_LIST_HEAD(&local_update_list);
+"""
+    new_decl = """\tstruct scan_chan_list_params *params;
+\tstruct list_head local_update_list;
+
+\tINIT_LIST_HEAD(&local_update_list);
+"""
+    if text.count(old_decl) != 1:
+        raise SystemExit('ath11k regd chan wait patch: declaration anchor not unique')
+    text = text.replace(old_decl, new_decl, 1)
+    pattern = re.compile(
+        r'\t\tif \(ar->state_11d != ATH11K_11D_IDLE\) \{.*?'
+        r'\n\t\tath11k_wmi_send_scan_chan_list_cmd\(ar, params\);',
+        re.S)
+    replacement = """\t\tif (ar->state_11d != ATH11K_11D_IDLE ||
+\t\t    ar->scan.state == ATH11K_SCAN_STARTING ||
+\t\t    ar->scan.state == ATH11K_SCAN_RUNNING)
+\t\t\tath11k_info(ar->ab, "UKEJOIN regd chan work: skip wait (11d=%d scan=%d)",
+\t\t\t\t    ar->state_11d, ar->scan.state);
+
+\t\tath11k_wmi_send_scan_chan_list_cmd(ar, params);"""
+    text, count = pattern.subn(lambda match: replacement, text, count=1)
+    if count != 1:
+        raise SystemExit('ath11k regd chan wait patch: wait block not unique')
+    path.write_text(text)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def main():
     lock = json.loads((ROOT / 'tools/source-lock.json').read_text())['linux']
     linux = ROOT / 'deps/linux'
@@ -964,6 +1008,7 @@ def main():
     staging_hash, core_hash, dp_staging_hash = patch_board_staging(output)
     mac_hash, wmi_hash = patch_he_cap_trace(output)
     ce_hash = patch_ce_ring_trace(output)
+    regd_wait_hash = patch_regd_chan_wait(output)
     # Bridges disabled on 2026-11-07 per the rule against stopgap fixes: with the hardware
     # MSI path delivering every vector, upstream's own NAPI runs the completion reaping and
     # the receive refill, so none of these belong in the tree.
@@ -978,7 +1023,7 @@ def main():
     # Every patch that touches the same file must be applied before the hash is
     # recorded, so publish the final bytes of each patched source as well.
     patched = {}
-    for name in ('ce.c', 'core.c', 'dp.c', 'dp_rx.c', 'dp_tx.c', 'mac.c', 'pcic.c', 'qmi.c', 'wmi.c'):
+    for name in ('ce.c', 'core.c', 'dp.c', 'dp_rx.c', 'dp_tx.c', 'mac.c', 'pcic.c', 'qmi.c', 'reg.c', 'wmi.c'):
         p = output / name
         if p.exists():
             patched[name] = hashlib.sha256(p.read_bytes()).hexdigest()
@@ -993,6 +1038,7 @@ def main():
         'board_staging_core_sha256': core_hash,
         'board_staging_dp_sha256': dp_staging_hash,
         'he_cap_trace_mac_sha256': mac_hash,
+        'regd_chan_wait_reg_sha256': regd_wait_hash,
         'he_cap_trace_wmi_sha256': wmi_hash,
         'ce_ring_trace_ce_sha256': ce_hash,
         'ce_inline_reap_ce_sha256': ce_reap_hash or '',
