@@ -30,6 +30,7 @@ extern "C" {
 #include <netinet/in.h>
 #include <sys/kpi_mbuf.h>
 #include <kern/locks.h>
+#include <kern/clock.h>
 #include <kern/thread.h>
 #include <sys/systm.h>
 #include <stdarg.h>
@@ -677,7 +678,9 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
       // macOS 27.3 scan-result record is 0x8e8 bytes with a continuous-clock timestamp at 0x8d0.
       const bool extended = beacon || rq.req_len >= kBeaconResultSize;
       if (extended) {
-        const uint64_t ts = mach_continuous_time();
+        uint64_t nowNs = 0; absolutetime_to_nanoseconds(mach_continuous_time(), &nowNs);
+        const uint64_t ageNs = uint64_t(b.age_ms) * 1000000ULL;
+        const uint64_t ts = nowNs > ageNs ? nowNs - ageNs : 0;
         memcpy(out.raw + 0x8d0, &ts, sizeof ts);
       }
       if (!beacon && gResultsShown < 24) {
@@ -697,7 +700,9 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
       out.res.snr = st.signal_dbm > -95 && st.signal_dbm < 0 ? st.signal_dbm + 95 : 0;
       const bool extended = rq.req_len >= kBeaconResultSize;
       if (extended) {
-        const uint64_t ts = mach_continuous_time();
+        uint64_t nowNs = 0; absolutetime_to_nanoseconds(mach_continuous_time(), &nowNs);
+        const uint64_t ageNs = uint64_t(b.age_ms) * 1000000ULL;
+        const uint64_t ts = nowNs > ageNs ? nowNs - ageNs : 0;
         memcpy(out.raw + 0x8d0, &ts, sizeof ts);
       }
       const size_t replySize = extended ? kBeaconResultSize : sizeof out.res;
