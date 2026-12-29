@@ -233,6 +233,12 @@ def main() -> None:
     identity = {
         'native_metal_commit': read('git', '-C', source, 'rev-parse', 'HEAD'),
         'mesa_commit': pin['mesa_commit'],
+        'mesa_patches': [
+            name for name, marker in (
+                ('0001-ir3-spill-sparse-next-use-distance.patch', 'find_sorted_u32'),
+            )
+            if marker in (mesa_src / 'src/freedreno/ir3/ir3_spill.c').read_text(encoding='utf-8')
+        ],
         'chip_id': '0x43030b00',
         'target': TARGET_TRIPLE,
         'rust_toolchain': read('rustc', '--version'),

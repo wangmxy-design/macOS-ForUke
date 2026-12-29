@@ -72,6 +72,15 @@ jobs:
           git -C mesa checkout -q --detach "$sha"
           git -C mesa rev-parse HEAD
 
+      - name: Apply PR #102 Mesa sparse ir3_spill patch
+        run: |
+          set -x
+          patch="$GITHUB_WORKSPACE/UniXNU-uke/patches/mesa/0001-ir3-spill-sparse-next-use-distance.patch"
+          git -C mesa apply --check "$patch"
+          git -C mesa apply "$patch"
+          git -C mesa diff --stat
+          grep -n "find_sorted_u32" mesa/src/freedreno/ir3/ir3_spill.c | head
+
       - name: Install build dependencies (LLVM, ninja, bison, flex, glslang, meson/mako/pyyaml, Rust rust-src)
         run: |
           set -x
