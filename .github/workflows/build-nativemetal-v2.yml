@@ -2,7 +2,7 @@ name: build-nativemetal-v2
 
 # Standalone workflow to build NativeAdrenoMetalV2.bundle (arm64e-apple-macos15.0)
 # independently from the XNU kernel build. Defaults to the NativeMetal repo/commit
-# pinned in feeds.toml (TongHuaQWQ/NativeMetal @ feat/uke-a732-v3-vsc-gmem).
+# pinned in feeds.toml (TongHuaQWQ/NativeMetal @ pr/adreno-732-support).
 
 on:
   workflow_dispatch:
@@ -71,15 +71,8 @@ jobs:
           git -C mesa fetch -q --depth 1 origin "$sha"
           git -C mesa checkout -q --detach "$sha"
           git -C mesa rev-parse HEAD
-
-      - name: Apply PR #102 Mesa sparse ir3_spill patch
-        run: |
-          set -x
-          patch="$GITHUB_WORKSPACE/UniXNU-uke/patches/mesa/0001-ir3-spill-sparse-next-use-distance.patch"
-          git -C mesa apply --check "$patch"
-          git -C mesa apply "$patch"
-          git -C mesa diff --stat
-          grep -n "find_sorted_u32" mesa/src/freedreno/ir3/ir3_spill.c | head
+          git -C mesa apply "$PWD/UniXNU-uke/patches/mesa/0001-ir3-spill-sparse-next-use-distance.patch"
+          git -C mesa status -s
 
       - name: Install build dependencies (LLVM, ninja, bison, flex, glslang, meson/mako/pyyaml, Rust rust-src)
         run: |

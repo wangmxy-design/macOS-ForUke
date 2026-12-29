@@ -3,6 +3,8 @@
 > **Primary Recommended Target: Native 16 KiB Pages (2026-12-28)** — Bare-metal native **macOS 27.3 ("Golden Gate", `26C5035r`)** on **Xiaomi Pad 7 / POCO Pad X1 (`uke`, Qualcomm SM7675 / Snapdragon 7+ Gen 3, Adreno 732, 8 GB & 12 GB RAM SKUs)** via UEFI & [UniXNU](https://github.com/UniXNU/UniXNU). **Not an emulator or remote desktop** — macOS boots and runs natively on Snapdragon silicon with **16 KiB ARM64 pages (`hw.pagesize = 16384`)**.
 >
 > Companion Updater: [**UniXNU-Updater**](https://github.com/TongHuaQWQ/UniXNU-Updater) (free & open-source, 8G/12G auto-detect, personal Fork CI builds & rollback) · AI Coding Assistant Guide: [**AGENTS.md**](AGENTS.md)
+>
+> **Special Thanks:** Deep thanks to [**@Allenwdk**](https://github.com/Allenwdk) for pioneering and maintaining [`Allenwdk/UniXNU-uke`](https://github.com/Allenwdk/UniXNU-uke), [`Allenwdk/UniXNU-sm7675-common`](https://github.com/Allenwdk/UniXNU-sm7675-common), and [`Allenwdk/uefi-uke`](https://github.com/Allenwdk/uefi-uke), as well as the upstream [**UniXNU**](https://github.com/UniXNU/UniXNU) project.
 
 [中文文档 (README.zh-CN.md)](README.zh-CN.md) · [AI Agent Guide (AGENTS.md)](AGENTS.md) · [UniXNU Official Building Guide](https://unixnu.com/building) · [Device Repository Spec](https://unixnu.com/porting/device-repository)
 
@@ -38,7 +40,7 @@ Fork this repository and enable **Actions** to build both components on GitHub's
    - `defconfig`: **`uke-macos_defconfig`**
    - `core_repository`: `TongHuaQWQ/UniXNU` · `core_ref`: `macos`
    - `skip_prelink`: `false`
-   - `ram_sku`: `auto` (8/12 GB universal 4.75 GiB window), `8g`, or `12g` (6 GiB high-bank window)
+   - `ram_sku`: `auto` / `8g` / `12g` all build the **same universal 16K kernel** (8 GB primary, 12 GB auto-compatible via DarwinBoot `window auto` + low-bank `outside` adoption + runtime `max_mem` compressor 2.5/4.0 GiB & swap 60%/75% scaling; note: maintainer only has an 8 GB unit, 12 GB requires the 12G-capable unified 16K UEFI and welcomes community hardware reports)
    - Downloads artifact **`uke-kernel-min`** (`kernel.macho`, `native.macho`, `kernel.json`, `fileset-reference`).
 2. **Build `NativeAdrenoMetalV2` GPU Plugin** (Actions → **`build-nativemetal-v2`** → Run workflow):
    - Leave inputs blank to build the `feeds.toml`-pinned **`TongHuaQWQ/NativeMetal@cb282cf`** (Adreno 732 v3 HW-VSC) + pinned Mesa `85fda3b36405`.
@@ -208,3 +210,10 @@ sysctl hw.pagesize hw.memsize \
 | **Metal Frontend** | [`TongHuaQWQ/NativeMetal`](https://github.com/TongHuaQWQ/NativeMetal) (fork of [`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal)) | `feat/uke-a732-v2-perf` (`211c5f8`) — Adreno 732 v2 specialization (Metal `10,516`) |
 | **Bootloader** | [`TongHuaQWQ/DarwinBoot`](https://github.com/TongHuaQWQ/DarwinBoot) (fork of [`UniXNU/DarwinBoot`](https://github.com/UniXNU/DarwinBoot)) | `r16-uke` — `.lzma` loader + 32 MiB 16K alignment |
 | **SoC** | [`Allenwdk/UniXNU-sm7675-common`](https://github.com/Allenwdk/UniXNU-sm7675-common) | SM7675 shared SoC platform layer |
+
+---
+
+## 5. Acknowledgements
+
+- Special thanks to [**@Allenwdk**](https://github.com/Allenwdk) for creating and maintaining [`UniXNU-uke`](https://github.com/Allenwdk/UniXNU-uke), [`UniXNU-sm7675-common`](https://github.com/Allenwdk/UniXNU-sm7675-common), and [`uefi-uke`](https://github.com/Allenwdk/uefi-uke), which laid the essential foundation for Xiaomi Pad 7 (`uke`, SM7675) board support, shared SoC bring-up, drivers, and 12 GB platform reference.
+- Thanks to the upstream [**UniXNU**](https://github.com/UniXNU/UniXNU) maintainers and community contributors for the core ARM64 XNU build framework, graphics/display/storage drivers, and toolchain ecosystem.

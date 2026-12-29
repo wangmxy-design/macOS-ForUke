@@ -3043,6 +3043,24 @@ bool NativeUfsBlock::start (IOService *provider)
   }
   OSSafeReleaseNULL (medium);
   OSSafeReleaseNULL (characteristics);
+  // Report the window as an internal device: IOBlockStorageDriver derives the IOMedia icon (and
+  // DiskArbitration's internal/external classification) from the provider's Protocol Characteristics.
+  // Without this the windows look like external disks, so diskarbitrationd unmounts the kernel-mounted
+  // App cryptex while no console user is logged in and later mounts it at /Volumes/AppCryptex, leaving
+  // /Applications/Safari.app a dangling link.
+  {
+    OSDictionary *protocol = OSDictionary::withCapacity (2);
+    OSString *interconnect = OSString::withCString (kIOPropertyPhysicalInterconnectTypeVirtual);
+    OSString *location = OSString::withCString (kIOPropertyInternalKey);
+    if (protocol && interconnect && location &&
+        protocol->setObject (kIOPropertyPhysicalInterconnectTypeKey, interconnect) &&
+        protocol->setObject (kIOPropertyPhysicalInterconnectLocationKey, location)) {
+      setProperty (kIOPropertyProtocolCharacteristicsKey, protocol);
+    }
+    OSSafeReleaseNULL (interconnect);
+    OSSafeReleaseNULL (location);
+    OSSafeReleaseNULL (protocol);
+  }
   {
     static char gUkeUfsDiag[512] = {};
     if (!gUkeUfsDiag[0] && gHost.ready) {

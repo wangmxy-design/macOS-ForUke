@@ -104,28 +104,21 @@ jobs:
           git -C UniXNU-sm7675-common checkout -q "$sha"
           git -C UniXNU-sm7675-common log -1 --format='%h %s'
 
-      - name: Apply 12 GB RAM SKU board.toml overlay (ram_sku=12g only)
-        if: env.UKE_RAM_SKU == '12g'
+      - name: Verify universal 8 GB / 12 GB memory contract
         run: |
           python3 - <<'PY'
-          import pathlib, re, tomllib
-          p = pathlib.Path('UniXNU-uke/board.toml')
-          text = p.read_text(encoding='utf-8')
-          for pat, rep in [
-              (r'(?m)^dram_size\s*=\s*"[^"]+"', 'dram_size = "0x240000000"'),
-              (r'(?m)^dram_base\s*=\s*"[^"]+"', 'dram_base = "0x8C0000000"'),
-              (r'(?m)^owned_memory_size\s*=\s*"[^"]+"', 'owned_memory_size = "0x180000000"'),
-          ]:
-              text, n = re.subn(pat, rep, text, count=1)
-              assert n == 1, f'Expected 1 match for {pat}'
-          if '"memory-window-high=1"' not in text:
-              anchor = '  "use_contiguous_hint=0",'
-              assert anchor in text
-              text = text.replace(anchor, '  "memory-window-high=1",\n' + anchor, 1)
-          p.write_text(text, encoding='utf-8')
-          board = tomllib.loads(p.read_text(encoding='utf-8'))
-          assert board['payload']['dram_size'] == '0x240000000'
-          print('12g RAM SKU overlay applied')
+          import pathlib, tomllib
+          board = tomllib.loads(pathlib.Path('UniXNU-uke/board.toml').read_text(encoding='utf-8'))
+          payload = board['payload']
+          adt = payload['adt']
+          joined_len = len(' '.join(payload['kernel_args']))
+          assert payload['dram_base'] == '0x80000000', payload['dram_base']
+          assert payload['dram_size'] == '0x80000000', payload['dram_size']
+          assert adt['owned_memory_excluded_ranges'] >= 64, adt['owned_memory_excluded_ranges']
+          assert joined_len <= 1000, f'kernel_args exceeds 1000-byte cap: {joined_len}'
+          print(f'Universal 8G/12G contract verified: dram_base={payload["dram_base"]}, '
+                f'dram_size={payload["dram_size"]}, excluded_slots={adt["owned_memory_excluded_ranges"]}, '
+                f'kernel_args_bytes={joined_len}')
           PY
 
       - name: Install Linux host dependencies
@@ -133,7 +126,7 @@ jobs:
           set -x
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            clang lld llvm cmake ninja-build make flex bison autoconf automake libtool \
+            clang lld llvm llvm-dev libclang-dev cmake ninja-build make flex bison autoconf automake libtool \
             pkg-config libblocksruntime-dev uuid-dev libssl-dev libxml2-dev \
             mtools device-tree-compiler unifdef tcsh python3-yaml zlib1g-dev libbz2-dev
           clang --version
@@ -162,7 +155,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /home/runner/.local/xnu-linux
-          key: xnu-linux-tc-v1-${{ runner.os }}-${{ hashFiles('xnu-linux-toolchain/bootstrap.sh', 'xnu-linux-toolchain/toolchain/**') }}
+          key: xnu-linux-tc-v6-iig-pac-${{ runner.os }}-${{ hashFiles('xnu-linux-toolchain/bootstrap.sh', 'xnu-linux-toolchain/toolchain/**', 'UniXNU/scripts/linux/setup-toolchain.py', 'UniXNU/scripts/linux/iig-port-darwin-target.patch') }}
 
       - name: Bootstrap xnu-linux-toolchain (cache miss only)
         if: steps.tc-cache.outputs.cache-hit != 'true'
@@ -170,11 +163,19 @@ jobs:
         run: |
           set -x
           ./bootstrap.sh --prefix "$XNU_LINUX_PREFIX" --jobs "$(nproc)"
-          mkdir -p "$XNU_LINUX_PREFIX/CommandLineTools/usr/bin" "$XNU_LINUX_PREFIX/XcodeDefault.xctoolchain/usr/bin" "$XNU_LINUX_PREFIX/lib"
+          PREFIX="$XNU_LINUX_PREFIX"
+          CLT="$PREFIX/CommandLineTools/usr"
+          XTC="$PREFIX/XcodeDefault.xctoolchain/usr"
+          mkdir -p "$CLT/bin" "$CLT/libexec" "$XTC/bin" "$PREFIX/lib" "$PREFIX/llvm/bin"
           for t in clang clang++ llvm-ar llvm-nm llvm-objcopy llvm-strip ld.lld; do
             p=$(command -v "$t" || true)
-            [ -n "$p" ] && ln -sf "$p" "$XNU_LINUX_PREFIX/XcodeDefault.xctoolchain/usr/bin/$t"
+            [ -n "$p" ] && ln -sf "$p" "$XTC/bin/$t"
           done
+          ln -sf "$(command -v clang)" "$PREFIX/llvm/bin/clang"
+          ln -sf "$(command -v clang++)" "$PREFIX/llvm/bin/clang++"
+          ln -sf "$PREFIX/bin/ld" "$CLT/bin/ld"
+          ln -sf "$PREFIX/bin/host-clang" "$CLT/bin/xnu-host-cc"
+          ln -sf "$PREFIX/bin/migcom" "$CLT/libexec/migcom"
           # Build minimal 3-symbol arm64e libcc_kext stub
           cat <<'EOF' > /tmp/cc_kext_stub.c
           int __cxa_atexit(void (*f)(void *), void *a, void *d) { (void)f; (void)a; (void)d; return 0; }
@@ -183,7 +184,61 @@ jobs:
           EOF
           clang -target arm64e-apple-ios17.0 -c /tmp/cc_kext_stub.c -o /tmp/cc_kext_stub.o
           llvm-ar rcs "$XNU_LINUX_PREFIX/lib/libcc_kext_arm64e.a" /tmp/cc_kext_stub.o
-          ls -la "$XNU_LINUX_PREFIX/bin" "$XNU_LINUX_PREFIX/lib/libcc_kext_arm64e.a"
+          # Build the real DriverKit interface generator (iig-port); the Python
+          # shim in the toolchain does not emit every required forwarder. Keep a
+          # copy of that Python shim as iig.py.bak: build-macos27-legacy-display
+          # uses it for the IOHIDFamily HIDDriverKit headers.
+          cp -f "$PREFIX/bin/iig" "$PREFIX/bin/iig.py.bak"
+          chmod +x "$PREFIX/bin/iig.py.bak"
+          IIG_COMMIT=$(python3 - "$GITHUB_WORKSPACE/UniXNU/scripts/linux/setup-toolchain.py" <<'PY'
+          import re, sys
+          print(re.search(r"IIG_PORT_COMMIT = '([0-9a-f]+)'", open(sys.argv[1]).read()).group(1))
+          PY
+          )
+          IIG_WORK=/tmp/iig-port
+          rm -rf "$IIG_WORK"
+          git init -q "$IIG_WORK"
+          git -C "$IIG_WORK" fetch -q --depth 1 https://github.com/Nyktis/iig-port "$IIG_COMMIT"
+          git -C "$IIG_WORK" checkout -q FETCH_HEAD
+          patch -d "$IIG_WORK" -p1 --batch --forward -i "$GITHUB_WORKSPACE/UniXNU/scripts/linux/iig-port-darwin-target.patch"
+          # Patch iig.cpp so KERNEL builds use OSMemberFunctionCast (_ptmf2ptf + PAC re-sign)
+          # instead of a raw union bit-cast when __builtin_load_member_function_pointer is absent.
+          # Without this, IOService::_Dispatch hits 36 arm64e FPAC discriminator mismatches at boot.
+          python3 - "$IIG_WORK/iig.cpp" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          if '#elif defined(KERNEL)' not in s:
+              old = '<< "#else\\n"\n\t    << "#define SimpleMemberFunctionCast(cfnty, self, func) ({ union { typeof(func) memfun; cfnty cfun; } pair; pair.memfun = func; pair.cfun; })\\n"'
+              new = (
+                  '<< "#elif defined(KERNEL)\\n"\n'
+                  '\t    << "#define SimpleMemberFunctionCast(cfnty, self, func) OSMemberFunctionCast(cfnty, &(self), func)\\n"\n'
+                  '\t    << "#else\\n"\n'
+                  '\t    << "#define SimpleMemberFunctionCast(cfnty, self, func) ({ union { typeof(func) memfun; cfnty cfun; } pair; pair.memfun = func; pair.cfun; })\\n"'
+              )
+              assert old in s, 'SimpleMemberFunctionCast #else block not found in iig.cpp'
+              p.write_text(s.replace(old, new, 1))
+              print('Patched iig.cpp with KERNEL OSMemberFunctionCast PAC re-sign fallback')
+          PY
+          LLVM_CONFIG=$(command -v llvm-config || true)
+          if [ -z "$LLVM_CONFIG" ]; then
+            for v in 21 20 19 18; do
+              if command -v "llvm-config-$v" >/dev/null; then LLVM_CONFIG="llvm-config-$v"; break; fi
+            done
+          fi
+          test -n "$LLVM_CONFIG"
+          LLVM_BINDIR=$($LLVM_CONFIG --bindir)
+          LLVM_LIBDIR=$($LLVM_CONFIG --libdir)
+          LLVM_CXX="$LLVM_BINDIR/clang++"
+          [ -x "$LLVM_CXX" ] || LLVM_CXX=$(command -v clang++)
+          IIG_RESOURCE=$("$LLVM_BINDIR/clang" -print-resource-dir)
+          "$LLVM_CXX" $($LLVM_CONFIG --cxxflags --ldflags) -std=c++17 \
+            -DUNIXNU_CLANG_RESOURCE_DIR="\"$IIG_RESOURCE\"" \
+            "$IIG_WORK/iig.cpp" -Wl,-rpath,"$LLVM_LIBDIR" -lclang -ldl \
+            -o "$PREFIX/bin/iig-real"
+          ln -sf iig-real "$PREFIX/bin/iig"
+          ln -sf "$PREFIX/bin/iig" "$XTC/bin/iig"
+          ls -la "$PREFIX/bin" "$PREFIX/lib/libcc_kext_arm64e.a" "$CLT/bin" "$CLT/libexec" "$XTC/bin"
 
       - name: Restore Xiaomi firmware cache
         uses: actions/cache/restore@v4
@@ -234,6 +289,9 @@ jobs:
       - name: Fetch Apple references, IPSW members & locked Linux driver sources
         run: |
           set -x
+          # ipsw fetch needs lzfse from the toolchain prefix (installed by bootstrap.sh)
+          export UNIXNU_TOOLCHAIN="$XNU_LINUX_PREFIX"
+          export PATH="$XNU_LINUX_PREFIX/bin:$PATH"
           (cd UniXNU && ./unixnu fetch xnu libplatform libdispatch AvailabilityVersions libpthread corecrypto-2023 IOStorageFamily -D ../UniXNU-uke)
           (cd UniXNU-uke && python3 drivers/Ath12kWifi/tools/fetch-sources.py && python3 drivers/QcomIris/tools/fetch-sources.py)
           (cd UniXNU && ./unixnu ipsw fetch -D ../UniXNU-uke)
@@ -248,8 +306,10 @@ jobs:
           export XCTOOLCHAIN_PREFIX="$PREFIX/XcodeDefault.xctoolchain/usr"
           export XNU_TOOLCHAIN_BIN="$CLT_PREFIX/bin $XNU_LINUX_PREFIX/bin $XCTOOLCHAIN_PREFIX/bin"
           export UNIXNU_HOST_CCTOOLS_INCLUDE="$PREFIX/cctools/include"
-          export HOST_COMPAT_CFLAGS=""
-          export HOST_COMPAT_LIBS=""
+          # Host-tool compatibility shims from the toolchain prefix (see its env.sh).
+          export HOST_COMPAT_CFLAGS="-include $PREFIX/include/compat/hostcompat.h -I$PREFIX/include/compat -I$PREFIX/cctools/include -I\$(SRCROOT)/EXTERNAL_HEADERS"
+          export HOST_COMPAT_LIBS="-L$PREFIX/lib -lhostcompat -luuid"
+          export UNIXNU_HOST_COMPAT_INCLUDE="$PREFIX/include/compat"
           export PATH="$PREFIX/bin:$CLT_PREFIX/bin:$XCTOOLCHAIN_PREFIX/bin:$PATH"
           export LC_ALL=C
           export ZERO_AR_DATE=1
@@ -258,6 +318,7 @@ jobs:
           export XNU_NATIVE_CS_HASH_CACHE=0
           export XNU_QCOM_USB_DEBUG=0
           export XNU_BOOT_PROGRESS=0
+          export XNU_UBSAN_MINIMAL_RUNTIME=DEBUG
           export CCC_OVERRIDE_OPTIONS="# +-Wno-error=missing-designated-field-initializers +-Wno-error=unused-but-set-global +-Wno-shadow-header +-Wno-unknown-warning-option"
 
           (cd UniXNU && ./unixnu defconfig ${{ env.UKE_DEFCONFIG }} -D ../UniXNU-uke && ./unixnu tree -D ../UniXNU-uke)
@@ -335,6 +396,11 @@ jobs:
           args = cli.parser().parse_args(['build', 'kernel', '-D', str(device)])
           ctx = config.Context(args)
           ctx.modules = feeds.resolve(ctx)
+          # Skip optional LTO RELEASE reference on Linux CI (avoids cctools ld64/libLTO
+          # version mismatch with LLVM 21 and saves ~6 min; prelink still resolves 0 stubbed).
+          kcfg = ctx.board.get('kernel')
+          if kcfg and 'archives' in kcfg:
+              kcfg['archives'] = [a for a in kcfg['archives'] if 'build-fileset-release-reference.py' not in str(a)]
           kernel.build_archives(ctx, dict(os.environ))
           PY
 
@@ -343,25 +409,57 @@ jobs:
 
           # Final 16K XNU link
           (cd "$TREE" && bash scripts/build-xnu-4k-baseline.sh)
+
+          # Verify arm64e ptrauth discriminator consistency in IOService::_Dispatch
+          # (catches the LLVM 18 member-function-pointer PAC mismatch bug before prelink)
+          python3 - "$TREE/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf" <<'PY'
+          import re, subprocess, sys
+          macho = sys.argv[1]
+          out = subprocess.check_output(['llvm-objdump', '-d', '--disassemble-symbols=__ZN9IOService9_DispatchEPS_5IORPC', macho], text=True)
+          lines = out.splitlines()
+          mismatches = []
+          for i, l in enumerate(lines):
+              if '\tpacia\tx16, x17' in l:
+                  d1 = None
+                  for b in range(max(0, i-3), i):
+                      m = re.search(r'mov\tx17, #(0x[0-9a-f]+)', lines[b])
+                      if m:
+                          d1 = m.group(1)
+                  for f in range(i+1, min(len(lines), i+8)):
+                      if 'pacia' in lines[f] or 'autia' in lines[f]:
+                          break
+                      if '\tblraa\t' in lines[f]:
+                          d2 = None
+                          for b in range(i+1, f):
+                              m = re.search(r'mov\tx17, #(0x[0-9a-f]+)', lines[b])
+                              if m:
+                                  d2 = m.group(1)
+                          if d1 and d2 and d1 != d2:
+                              mismatches.append((lines[f].split(':')[0].strip(), d1, d2))
+                          break
+          if mismatches:
+              raise SystemExit(f'FATAL: {len(mismatches)} arm64e ptrauth discriminator mismatches in IOService::_Dispatch (sample: {mismatches[:5]})')
+          print('ptrauth gate PASS: 0 discriminator mismatches in IOService::_Dispatch')
+          PY
           NATIVE="$OBJ_DIR/mach.development.bcm2837.unstripped.noctf"
           test -f "$NATIVE"
           python3 "$PWD/UniXNU-uke/scripts/check-16k-contract.py" --repo "$PWD/UniXNU-uke" --macho "$NATIVE"
 
-          # Prelink kernelcache unless skipped
-          if [ "${{ env.UKE_SKIP_PRELINK }}" != "true" ]; then
-            (cd UniXNU && ./unixnu build kernel -D ../UniXNU-uke --prelink-only || python3 - "$PWD/UniXNU" "$PWD/UniXNU-uke" <<'PY'
+          # Prelink kernelcache (or stage the native kernel when prelink is skipped)
+          python3 - "$PWD/UniXNU" "$PWD/UniXNU-uke" <<'PY'
           import os, sys
           from pathlib import Path
           unixnu, device = Path(sys.argv[1]), Path(sys.argv[2])
           sys.path.insert(0, str(unixnu / 'scripts'))
           from unixnu import cli, config, feeds, kernel
-          args = cli.parser().parse_args(['build', 'kernel', '-D', str(device)])
+          argv = ['build', 'kernel', '-D', str(device)]
+          if os.environ.get('UKE_SKIP_PRELINK', 'false') == 'true':
+              argv.append('--skip-prelink')
+          args = cli.parser().parse_args(argv)
           ctx = config.Context(args)
           ctx.modules = feeds.resolve(ctx)
-          kernel.prelink(ctx, dict(os.environ))
+          kernel.prelink(ctx)
           PY
-            )
-          fi
 
       - name: Collect artifacts (always)
         if: always()
@@ -393,3 +491,8 @@ jobs:
           path: artifacts/
           if-no-files-found: warn
           retention-days: 14
+
+  apple-auth-store:
+    uses: ./.github/workflows/build-apple-auth-store.yml
+    with:
+      pagesize: '16384'

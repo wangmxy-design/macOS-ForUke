@@ -3,6 +3,8 @@
 > **当前主推版本：原生 16 KiB 页内核（2026-12-28）** —— 基于 [UniXNU](https://github.com/UniXNU/UniXNU) 在 **Xiaomi Pad 7 / POCO Pad X1（`uke`，骁龙 7+ Gen 3 / SM7675，Adreno 732，支持 8 GB & 12 GB 内存版本）** 上通过 UEFI **裸机原生运行 macOS 27.3（`26C5035r`）**。**非模拟器、非远程桌面**，全部主力特性与性能突破均基于 **原生 16 KiB ARM64 页（`hw.pagesize = 16384`）**。
 >
 > 配套图形化更新器：[**UniXNU-Updater**](https://github.com/TongHuaQWQ/UniXNU-Updater)（免费开源，支持 8G/12G 自动识别、个人 Fork 云构建与历史回退）｜AI 助手必读指南：[**AGENTS.md**](AGENTS.md)
+>
+> **特别致谢**：衷心感谢 [**@Allenwdk**](https://github.com/Allenwdk) 在 [`Allenwdk/UniXNU-uke`](https://github.com/Allenwdk/UniXNU-uke)、[`Allenwdk/UniXNU-sm7675-common`](https://github.com/Allenwdk/UniXNU-sm7675-common) 与 [`Allenwdk/uefi-uke`](https://github.com/Allenwdk/uefi-uke) 上的开创性工作与持续开源贡献，以及 [**UniXNU**](https://github.com/UniXNU/UniXNU) 上游团队的底层架构支撑。
 
 [English (README.md)](README.md) · [AI Agent 指南 (AGENTS.md)](AGENTS.md) · [UniXNU 官方构建文档](https://unixnu.com/zh/building) · [设备仓规范](https://unixnu.com/zh/porting/device-repository)
 
@@ -40,10 +42,7 @@
    - `defconfig`：选择 **`uke-macos_defconfig`**
    - `core_repository`：`TongHuaQWQ/UniXNU` ｜ `core_ref`：`macos`
    - `skip_prelink`：`false`
-   - `ram_sku`：
-     - `auto`（默认，8 GB / 12 GB 通用 4.75 GiB 窗口）
-     - `8g`（8 GB 内存版）
-     - `12g`（12 GB 内存版，自动启用 6 GiB 高段内存窗口）
+   - `ram_sku`：`auto` / `8g` / `12g` 均产出**同一份 8 GB 为主、自适应兼容 12 GB 的通用 16K 内核**（DarwinBoot `window auto` 自动扩高窗 + 低 Bank `outside` 纳管 + XNU 按 `max_mem` 运行时自动切换 2.5 GiB/4.0 GiB 压缩池与 60%/75% Swap 水位；注：维护者仅持有 8 GB 真机，12 GB 需搭配支持 12G 自动探测的统一 16K UEFI 并欢迎社区实机反馈）。
    - 完成后在 Artifacts 下载 **`uke-kernel-min`**（内含 `kernel.macho`、`native.macho`、`kernel.json`、`fileset-reference`）。
 3. **独立编译 GPU 插件**（Actions → **`build-nativemetal-v2`** → Run workflow）：
    - 留空参数即自动按 `feeds.toml` 锁定编译 **`TongHuaQWQ/NativeMetal@cb282cf`**（Adreno 732 v3 HW-VSC 解锁版）+ pinned Mesa `85fda3b36405`。
@@ -231,3 +230,10 @@ sysctl hw.pagesize hw.memsize \
 | **Metal 图形前端** | [`TongHuaQWQ/NativeMetal`](https://github.com/TongHuaQWQ/NativeMetal)（fork 自 [`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal)） | `feat/uke-a732-v2-perf`（`211c5f8`）— Adreno 732 二期特化（Metal `10,516`） |
 | **引导器** | [`TongHuaQWQ/DarwinBoot`](https://github.com/TongHuaQWQ/DarwinBoot)（fork 自 [`UniXNU/DarwinBoot`](https://github.com/UniXNU/DarwinBoot)） | `r16-uke` — `.lzma` 加载器 + 16K 32 MiB 对齐 |
 | **共享 SoC 层** | [`Allenwdk/UniXNU-sm7675-common`](https://github.com/Allenwdk/UniXNU-sm7675-common) | SM7675 共享 SoC 平台层 |
+
+---
+
+## 5. 致谢
+
+- 特别感谢 [**@Allenwdk**](https://github.com/Allenwdk) 维护与开源 [`UniXNU-uke`](https://github.com/Allenwdk/UniXNU-uke)、[`UniXNU-sm7675-common`](https://github.com/Allenwdk/UniXNU-sm7675-common) 及 [`uefi-uke`](https://github.com/Allenwdk/uefi-uke)，为小米平板 7 (`uke`, SM7675) 的设备仓基座、共享 SoC 层、驱动适配与 12 GB 平台参考奠定了关键基础。
+- 感谢 [**UniXNU**](https://github.com/UniXNU/UniXNU) 上游项目与社区贡献者提供的 XNU ARM64 移植框架、图形/显示/存储驱动与工具链生态。

@@ -5,6 +5,7 @@
 // must be the BSD node of exactly one IOMedia whose provider chain reaches a
 // NativeUfs window that verified the media's volume UUID.
 #include <IOKit/IOService.h>
+#include <IOKit/IOLib.h>
 #include <IOKit/IOBSD.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSIterator.h>
@@ -83,6 +84,9 @@ extern "C" int native_verified_block_volume_device(const char *uuid, dev_t *devi
     if (!uuid || !device || !path || size < 6 || strlen(uuid) != 36) return 0;
     *device = NODEV;
     path[0] = 0;
+    // The App cryptex volume (and its APFS volume media) can appear asynchronously after the root window
+    // is published; the owner Data prepare path runs at launchd exec, so wait for the media to show up.
+    for (unsigned attempt = 0; attempt < 100; ++attempt) {
     OSDictionary *matching = IOService::serviceMatching("IOMedia");
     OSDictionary *properties = OSDictionary::withCapacity(1);
     OSString *wanted = OSString::withCString(uuid);
@@ -114,8 +118,12 @@ extern "C" int native_verified_block_volume_device(const char *uuid, dev_t *devi
         authenticated = true;
     }
     iterator->release();
-    if (!authenticated || matches != 1) return 0;
-    *device = candidate;
-    strlcpy(path, candidatePath, size);
-    return 1;
+    if (authenticated && matches == 1) {
+        *device = candidate;
+        strlcpy(path, candidatePath, size);
+        return 1;
+    }
+    if (attempt + 1 < 100) IOSleep(100);
+    }
+    return 0;
 }

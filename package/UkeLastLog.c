@@ -935,28 +935,15 @@ uke_last_log_beacon(const char *text)
 void
 uke_mark(unsigned int slot, const char *text)
 {
-	static vm_offset_t base;
-	volatile unsigned char *at;
-	unsigned i = 0;
-
-	if (slot >= 8) {
-		return;
-	}
-	if (base == 0) {
-		base = ml_io_map(UKE_MARK_BASE, 0x1000);
-		if (base == 0) {
-			return;
-		}
-	}
-	at = (volatile unsigned char *)(base + UKE_MARK_OFFSET + (vm_offset_t)slot * 0x40);
-	while ((i < 31) && (text[i] != '\0')) {
-		at[i] = (unsigned char)text[i];
-		i++;
-	}
-	while (i < 32) {
-		at[i++] = 0;
-	}
-	__asm__ volatile ("dsb sy" ::: "memory");
+	/* The boot-stamp page at UKE_MARK_BASE (0x9FFDFD000) is page 0x9FFDFC000, the 16 KiB page
+	 * just below the pram window. In the 12 GB (mem12) firmware memory map that page is handed
+	 * to XNU as ordinary managed DRAM -- the 8 GB map reserves it as "Uke Boot Stamps", the
+	 * 12 GB map does not. ml_io_map() leaves a kernel CPU (device) mapping on the page; when the
+	 * VM later allocates and recycles it, pmap_assert_free() panics:
+	 *   Found at least one mapping to 0x9ffdfc000. First PTEP (...) is a Kernel CPU mapping
+	 * The marks are diagnostics only, so do not map or write the page. */
+	(void)slot;
+	(void)text;
 }
 
 /*

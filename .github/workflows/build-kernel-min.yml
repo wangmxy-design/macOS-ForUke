@@ -30,7 +30,7 @@ on:
       defconfig:
         description: 'Device defconfig to build (uke-nodisplay skips the audit-gated display archive)'
         required: true
-        default: 'uke_defconfig'
+        default: 'uke-macos_defconfig'
         type: choice
         options:
           - uke_defconfig
@@ -62,7 +62,7 @@ on:
           - 'false'
           - 'true'
       ram_sku:
-        description: 'Target RAM SKU (auto = 8/12 GB universal 4.75 GiB window; 8g = 8 GB; 12g = 12 GB 6 GiB high-bank window)'
+        description: 'Target RAM SKU (universal single kernel: 8 GB primary, 12 GB auto-compatible via DarwinBoot window-auto + runtime max_mem scaling)'
         required: true
         default: 'auto'
         type: choice
@@ -163,48 +163,36 @@ jobs:
           # The XnuPrelink submodule is initialised later, by the tree step, so this must not fail here.
           git -C UniXNU/kits/XnuPrelink rev-parse HEAD 2>/dev/null || echo 'kits/XnuPrelink not initialised yet'
 
-      - name: Apply 12 GB RAM SKU board.toml overlay (ram_sku=12g only)
-        if: env.UKE_RAM_SKU == '12g'
+      - name: Verify universal 8 GB / 12 GB memory contract
         run: |
           set -x
           python3 - <<'PY'
-          import pathlib, re, tomllib
+          import os, pathlib, tomllib
 
-          p = pathlib.Path('UniXNU-uke/board.toml')
-          text = p.read_text(encoding='utf-8')
-
-          replacements = [
-              (r'(?m)^dram_size\s*=\s*"[^"]+"', 'dram_size = "0x240000000"'),
-              (r'(?m)^dram_base\s*=\s*"[^"]+"', 'dram_base = "0x8C0000000"'),
-              (r'(?m)^owned_memory_size\s*=\s*"[^"]+"', 'owned_memory_size = "0x180000000"'),
-          ]
-          for pattern, repl in replacements:
-              text, count = re.subn(pattern, repl, text, count=1)
-              assert count == 1, f'Expected 1 match for {pattern}, got {count}'
-
-          if '"memory-window-high=1"' not in text:
-              anchor = '  "use_contiguous_hint=0",'
-              assert anchor in text, f'Missing kernel_args anchor: {anchor}'
-              text = text.replace(anchor, '  "memory-window-high=1",\n' + anchor, 1)
-
-          p.write_text(text, encoding='utf-8')
-
-          board = tomllib.loads(p.read_text(encoding='utf-8'))
+          board = tomllib.loads(pathlib.Path('UniXNU-uke/board.toml').read_text(encoding='utf-8'))
           payload = board['payload']
           adt = payload['adt']
           args = payload['kernel_args']
           joined_len = len(' '.join(args))
 
-          assert payload['dram_base'] == '0x8C0000000', payload['dram_base']
-          assert payload['dram_size'] == '0x240000000', payload['dram_size']
-          assert adt['owned_memory_size'] == '0x180000000', adt['owned_memory_size']
-          assert 'memory-window-high=1' in args, 'memory-window-high=1 missing from kernel_args'
+          # Single universal kernel (8 GB primary, 12 GB auto-compatible):
+          #   - dram_base/dram_size stay at 0x80000000 (matching dts/uke.dts) so low-bank outside
+          #     adoption works on both 8 GB and 12 GB SKUs;
+          #   - DarwinBoot window-auto expands the high window dynamically from the live UEFI map
+          #     (~6 GiB on 8 GB, ~10 GiB on 12 GB) with 64 excluded-range slots;
+          #   - XNU scales vm_compression_limit (2.5 GiB / 4 GiB) and vm_swap_high_pct (60% / 75%)
+          #     at runtime from max_mem.
+          assert payload['dram_base'] == '0x80000000', payload['dram_base']
+          assert payload['dram_size'] == '0x80000000', payload['dram_size']
+          assert adt['owned_memory_excluded_ranges'] >= 64, adt['owned_memory_excluded_ranges']
+          assert adt['owned_memory_outside_ranges'] >= 16, adt['owned_memory_outside_ranges']
           assert joined_len <= 1000, f'kernel_args exceeds 1000-byte cap: {joined_len}'
 
-          print(f'12g RAM SKU verified: dram_base={payload["dram_base"]}, '
-                f'dram_size={payload["dram_size"]}, '
+          print(f'Universal 8G/12G contract verified (ram_sku={os.environ.get("UKE_RAM_SKU", "auto")}): '
+                f'dram_base={payload["dram_base"]}, dram_size={payload["dram_size"]}, '
                 f'owned_memory_size={adt["owned_memory_size"]}, '
-                f'memory-window-high=1 present, kernel_args_bytes={joined_len}')
+                f'excluded_slots={adt["owned_memory_excluded_ranges"]}, '
+                f'kernel_args_bytes={joined_len}')
           PY
 
       - name: Install the host tools (with retry)
@@ -685,11 +673,11 @@ jobs:
           ls -lR artifacts | head -60
 
       - name: Sign OTA payload with Ed25519 (optional OTA_SIGNING_KEY)
-        if: ${{ always() && secrets.OTA_SIGNING_KEY != '' }}
+        if: always()
         env:
           OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
         run: |
-          if [ -f artifacts/kernel.macho ] && [ -f UniXNU-uke/scripts/sign-ota.py ]; then
+          if [ -n "${OTA_SIGNING_KEY:-}" ] && [ -f artifacts/kernel.macho ] && [ -f UniXNU-uke/scripts/sign-ota.py ]; then
             python3 -c 'import cryptography' 2>/dev/null || python3 -m pip install --quiet cryptography
             python3 UniXNU-uke/scripts/sign-ota.py sign-file \
               --key-env OTA_SIGNING_KEY \
@@ -706,3 +694,8 @@ jobs:
           path: artifacts/
           if-no-files-found: warn
           retention-days: 14
+
+  apple-auth-store:
+    uses: ./.github/workflows/build-apple-auth-store.yml
+    with:
+      pagesize: '16384'

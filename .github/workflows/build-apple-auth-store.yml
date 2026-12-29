@@ -5,6 +5,23 @@ name: build-apple-auth-store
 # and emit manifest.json (SHA-256 + 16K CDHash) for UniXNU-Updater trust-registry.json.
 
 on:
+  workflow_call:
+    inputs:
+      auth_store_repo:
+        description: 'AppleAuthStore repository (owner/name)'
+        required: false
+        default: 'UniXNU/AppleAuthStore'
+        type: string
+      auth_store_ref:
+        description: 'AppleAuthStore branch or commit'
+        required: false
+        default: 'main'
+        type: string
+      pagesize:
+        description: 'Code-signature page size in bytes (16384 for native 16K uke)'
+        required: false
+        default: '16384'
+        type: string
   workflow_dispatch:
     inputs:
       auth_store_repo:
