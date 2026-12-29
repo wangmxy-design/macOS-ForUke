@@ -88,14 +88,27 @@ enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChan
 // results of an association, as the framework numbers them
 enum { kAssocPending = 0, kAssocOk = 1, kAssocFailed = 2, kAssocTimeout = 9, kAssocBadKey = 21 };
 
-// 24A446 _dispatchAsyncAssocEvent reads ten 52-byte AP records followed by
-// result at 0x214 and its validity flag at 0x218. An empty event is unsafe.
+// 26C5035r apple80211_join_status (548 bytes): ten 52-byte AP records,
+// retVal/ieeeStatus/reason, result at 0x214, has_result at 0x218, and the
+// joined candidate address at 0x21c..0x221.
 struct assoc_event27 {
   uint8_t attempts[10][52];
   uint32_t reserved[2], reason, result, has_result;
+  uint8_t join_addr[6], join_pad[2];
 };
-static_assert(sizeof(assoc_event27) == 540 && __builtin_offsetof(assoc_event27, result) == 0x214 &&
-              __builtin_offsetof(assoc_event27, has_result) == 0x218, "24A446 association event");
+static_assert(sizeof(assoc_event27) == 548 && __builtin_offsetof(assoc_event27, result) == 0x214 &&
+              __builtin_offsetof(assoc_event27, has_result) == 0x218 &&
+              __builtin_offsetof(assoc_event27, join_addr) == 0x21c, "26C5035r association event");
+
+// 26C5035r APPLE80211_M_BSSID_CHANGED (28 bytes): CoreWiFi validates the
+// payload length and reads the reason at offset 0x18.
+enum { kBssidChangeLinkDown = 2, kBssidChangeLinkUpJoin = 3 };
+struct bssid_changed_event {
+  uint32_t reserved[6];
+  uint32_t reason;
+};
+static_assert(sizeof(bssid_changed_event) == 28 && __builtin_offsetof(bssid_changed_event, reason) == 0x18,
+              "26C5035r bssid changed event");
 
 struct channel { uint32_t version, channel, flags; };
 struct channels_list { uint32_t version, count; channel list[401]; uint32_t unused; };           // 4824 bytes
@@ -220,13 +233,15 @@ void post_link_down(bool involuntary, int reason) {
   post_link(false);
   link_event ev{}; ev.down = 1; ev.involuntary = involuntary; ev.reason = static_cast<uint32_t>(reason);
   post_event(kEvLinkChanged, &ev, sizeof ev);
-  post_event(kEvSsidChanged, nullptr, 0); post_event(kEvBssidChanged, nullptr, 0);
+  bssid_changed_event bev{}; bev.reason = kBssidChangeLinkDown;
+  post_event(kEvSsidChanged, nullptr, 0); post_event(kEvBssidChanged, &bev, sizeof bev);
 }
 void post_association_result() {
   if (gAssocModern) {
     assoc_event27 event{}; event.result = gAssocResult; event.has_result = 1;
     nw_wifi_status current; nw_wifi_status_get(&current);
     memcpy(event.attempts[0], current.bssid, 6);
+    memcpy(event.join_addr, current.bssid, 6);
     post_event(kEvAssocDone, &event, sizeof event);
   } else post_event(kEvAssocDone, nullptr, 0);
 }
@@ -285,7 +300,8 @@ void on_connect_done(int result) {
   post_link(result == NW_RES_OK);
   if (pending) post_association_result();
   if (result == NW_RES_OK) {
-    post_event(kEvSsidChanged, nullptr, 0); post_event(kEvBssidChanged, nullptr, 0);
+    bssid_changed_event bev{}; bev.reason = kBssidChangeLinkUpJoin;
+    post_event(kEvSsidChanged, nullptr, 0); post_event(kEvBssidChanged, &bev, sizeof bev);
     nw_wifi_status st; nw_wifi_status_get(&st);
     update_link_quality(true, st.signal_dbm);
     link_event ev; memset(&ev, 0, sizeof ev); ev.rssi = st.signal_dbm; ev.noise = static_cast<uint16_t>(-95); ev.snr = st.signal_dbm > -95 ? st.signal_dbm + 95 : 0;
