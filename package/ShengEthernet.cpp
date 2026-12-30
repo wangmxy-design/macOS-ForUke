@@ -23,7 +23,6 @@
 #include <libkern/OSKextLib.h>
 #include <pexpert/pexpert.h>
 #include <IOKit/IODeviceTreeSupport.h>
-#include <IOKit/IOLib.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <sys/errno.h>
@@ -349,11 +348,13 @@ public:
             uint32_t code, sent, length;
             memcpy(&code, input, 4); memcpy(&sent, input + 4, 4); memcpy(&length, input + kRequestAt + 24, 4);
             const bool set = code == SHENG_SIOCSA80211;
-            // The request's own length field is not filled. A set's payload has the length sent in front of it; a get that brings
-            // an output buffer has that buffer's size (4 bytes: the value alone).
+            // The request's own length field is not filled. A set's payload has the length sent in front of it; a get with a
+            // caller buffer passes sent = req_len (1..kDataMax, including <= 4 B buffers like 3 B COUNTRY_CODE and 4 B
+            // CONNECTION_ID) and room = req_len, while a scalar req_val get leaves sent = 0 and room = 4.
             const uint32_t room = args->structureOutputDescriptor ? args->structureOutputDescriptorSize : args->structureOutputSize;
             if (!length) {
                 if (set) length = sent;
+                else if (sent) length = sent < room ? sent : room;
                 else if (room > 4) length = room < kDataMax ? room : static_cast<uint32_t>(kDataMax);
                 memcpy(input + kRequestAt + 24, &length, 4);
             }
@@ -530,7 +531,6 @@ class ShengEthernet : public IOEthernetController {
     IOEthernetInterface *interface = nullptr;
     const IONetworkMedium *medium = nullptr;
     uint8_t address[6] = {};
-    int published = 0;
 public:
     bool isAwdl = false;
     bool start(IOService *provider) override;
@@ -606,17 +606,6 @@ public:
     }
     ifnet_t bsdIfnet() const {return interface ? interface->getIfnet() : nullptr;}
     void copyAddress(uint8_t out[6]) const { memcpy(out, address, sizeof address); }
-    // en0 is published only after WifiNet has installed its Apple80211 handlers.
-    // airportd starts ~2 s after boot; if it finds an interface without those
-    // handlers, Apple80211BindToInterface fails and the daemon does not retry
-    // for about 60 s, which delays the first Auto-Join. Publishing after the
-    // attach makes the first bind succeed. The worker also publishes on a
-    // timeout, so a failed Wi-Fi init cannot leave WindowServer without a clock.
-    bool interfacePublished() {return __atomic_load_n(&published, __ATOMIC_ACQUIRE) != 0;}
-    void publishInterface() {
-        if (interface && !__atomic_exchange_n(&published, 1, __ATOMIC_ACQ_REL))
-            interface->registerService();
-    }
     bool enabled = false;
     IOReturn setPromiscuousMode(bool) override { return kIOReturnSuccess; }
     IOReturn setMulticastMode(bool) override { return kIOReturnSuccess; }
@@ -627,7 +616,6 @@ OSDefineMetaClassAndStructors(ShengEthernet, IOEthernetController)
 
 static ShengEthernet *volatile gController;      // the started en0 controller (never stopped)
 static ShengEthernet *volatile gAwdlController;  // optional awdl0 controller (boot-arg awdl=1)
-static volatile int gEthernetAttachReady;        // WifiNet installed its Apple80211 handlers
 
 bool ShengEthernet::start(IOService *provider)
 {
@@ -659,7 +647,7 @@ bool ShengEthernet::start(IOService *provider)
     }
     // The daemons whose profiles allow the original Wi-Fi/P2P user clients and that open this one.
     interface->setProperty("NativeSandboxGrantProcess", "airportd,sharingd,wifivelocityd,wifip2pd,rapportd");
-    if (isAwdl) publishInterface();
+    interface->registerService();
     return true;
 }
 
@@ -685,25 +673,12 @@ void worker(void *, wait_result_t)
     bool attached = false;
     if (!controller || !controller->init(nullptr) || !parent) sheng_ethernet_state = -4;
     else if (!(attached = controller->attach(parent))) sheng_ethernet_state = -5;
-    else {controller->retain(); gController = controller; sheng_ethernet_state = 1;}
+    else if (!controller->start(parent)) sheng_ethernet_state = -6;
+    else {controller->registerService(); controller->retain(); gController = controller; sheng_ethernet_state = 1;}
     if (sheng_ethernet_state != 1) {
         if (attached) controller->detach(parent);
         IOLog("ShengEthernet: not started (%d)\n", sheng_ethernet_state);
     } else {
-        // Let WifiNet install its Apple80211 handlers before starting the
-        // controller (start() attaches and publishes en0 below). The bounded wait
-        // keeps the interface available even when Wi-Fi initialization fails, since
-        // WindowServer/TimeSync waits for an Ethernet interface.
-        for (unsigned waited = 0; waited < 5000 && !__atomic_load_n(&gEthernetAttachReady, __ATOMIC_ACQUIRE); waited += 10)
-            IOSleep(10);
-        if (!controller->start(parent)) {
-            sheng_ethernet_state = -6;
-            controller->detach(parent);
-            IOLog("ShengEthernet: not started (%d)\n", sheng_ethernet_state);
-            thread_terminate(current_thread());
-        }
-        controller->registerService();
-        controller->publishInterface();
         unsigned awdl = 1;
         PE_parse_boot_argn("awdl", &awdl, sizeof awdl);
         if (awdl == 1) {
@@ -739,7 +714,6 @@ extern "C" bool sheng_ethernet_wifi_attach(int (*output)(mbuf_t), int (*request)
     gWifiRequest = request;
     gWifiKernelRequest = kernelRequest;
     gWifiOutput = output;
-    __atomic_store_n(&gEthernetAttachReady, 1, __ATOMIC_RELEASE);
     if (controller->enabled) controller->link(false);
     return true;
 }
