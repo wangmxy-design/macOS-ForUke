@@ -845,17 +845,24 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
     w[0] = 1; w[1] = 1; w[2] = 0; for (int i = 3; i < 13; i++) w[i] = v; return copy_out(rq, w, 13 * 4, kernelBuf); }
   case kRate: {
     // struct apple80211_rate_data: version, num_radios, rate[APPLE80211_MAX_RADIO] in Mbps.
-    uint32_t rd[2 + 4] = { 1, 1, st.state == NW_STA_UP ? st.tx_rate_100kbps / 10 : 0, 0, 0, 0 };
+    const uint32_t mbps = st.state == NW_STA_UP ? st.tx_rate_100kbps / 10 : 0;
+    if (rq.req_len == 0 || !rq.req_data) { rq.req_val = static_cast<int32_t>(mbps); return 0; }
+    if (rq.req_len == sizeof(uint32_t)) return copy_out(rq, &mbps, sizeof mbps, kernelBuf);
+    uint32_t rd[2 + 4] = { 1, 1, mbps, 0, 0, 0 };
     return copy_out(rq, rd, sizeof rd, kernelBuf); }
   case kGuardInterval: {
     const uint32_t v[2] = { 1, st.state == NW_STA_UP ? st.tx_gi_ns : 0 };
     return copy_out(rq, v, sizeof v, kernelBuf); }
   case kMcs: {
-    const uint32_t v[2] = { 1, st.state == NW_STA_UP ? st.tx_mcs : 0 };
+    const uint32_t mcs = st.state == NW_STA_UP ? static_cast<uint32_t>(st.tx_mcs) : 0u;
+    const uint32_t v[2] = { 1, mcs };
     return copy_out(rq, v, sizeof v, kernelBuf); }
   case kMcsVht: {
     // struct apple80211_mcs_vht_data: version, index, nss, bandwidth (MHz), guard interval (ns).
-    const uint32_t v[5] = { 1, st.state == NW_STA_UP ? st.tx_mcs : 0, st.state == NW_STA_UP ? st.tx_nss : 0,
+    const uint32_t
+      mcs = st.state == NW_STA_UP ? static_cast<uint32_t>(st.tx_mcs) : 0u,
+      nss = st.state == NW_STA_UP ? static_cast<uint32_t>(st.tx_nss) : 0u;
+    const uint32_t v[5] = { 1, mcs, nss,
                             st.state == NW_STA_UP ? st.tx_width_mhz : 0, st.state == NW_STA_UP ? st.tx_gi_ns : 0 };
     return copy_out(rq, v, sizeof v, kernelBuf); }
   case kTxNss: case kNss: {
@@ -873,8 +880,11 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
     static const uint16_t known[] = { 2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 5180, 5200, 5220, 5240, 5745, 5765, 5785, 5805, 5825 };
     for (uint16_t f : known) {
       fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), f, 20);
-      // Capability flags: every listed 5 GHz channel can run 40/80/160 MHz; 2.4 GHz channels 40 MHz.
-      out.chans.list[n].flags |= f >= 4900 ? (0x4 | 0x400 | 0x800) : 0x4;
+      // Per-primary-channel capabilities: 2.4 GHz 40 MHz; 5 GHz 36-48 also 160 MHz (the 36-64 block),
+      // 149-161 80 MHz, 165 20 MHz only.
+      if (f >= 4900 && f <= 5240) out.chans.list[n].flags |= 0x4 | 0x400 | 0x800;
+      else if (f >= 5745 && f <= 5805) out.chans.list[n].flags |= 0x4 | 0x400;
+      else if (f < 4900) out.chans.list[n].flags |= 0x4;
       n++;
     }
     out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans, kernelBuf); }
