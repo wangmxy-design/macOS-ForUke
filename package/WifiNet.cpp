@@ -804,8 +804,10 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
     // APPLE80211_M_DRIVER_AVAILABLE (event 55) before allowing Auto-Join. Because airportd
     // opens its event socket after sheng_wifi_net_start(), re-post event 55 (rate-limited)
     // when airportd queries kOpMode so Auto-Join transitions out of DriverUnavailable.
+    // Stop once the link is up: airportd treats a new DriverAvailable as a reason to
+    // re-evaluate/join, and repeating it forever causes spontaneous re-joins.
     static uint64_t lastAvailAt;
-    if (gPower) {
+    if (gPower && st.state != NW_STA_UP) {
       const uint64_t now = mach_absolute_time();
       uint64_t next = 0;
       clock_interval_to_deadline(15000, kMillisecondScale, &next);
@@ -818,10 +820,11 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
   }
   case kAuthType: w[0] = 1; w[1] = 1; w[2] = gKeyed ? 0x10 : 0; w[3] = 0; return copy_out(rq, w, 16, kernelBuf);   // {version, lower: open system, upper: WPA2 personal, extension}
   case kPowerSave: return answer_value(rq, 0, kernelBuf);
-  case kCardCaps: {   // a bitmap, bit n in byte n / 8: AES, AES-CCM, power management, short slot/preamble, WPA2, WME, SGI-20, scan completion (22), multi-scan (46)
+  case kCardCaps: {   // 23-byte raw bitmap, bit n in byte n / 8: AES, AES-CCM, power management, short slot/preamble, WPA2, WME, SGI-20, scan completion (22), multi-scan (46), HE (143)
     static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19, 22, 46 };
     for (uint8_t b : has) out.raw[b / 8] |= static_cast<uint8_t>(1u << (b % 8));
-    return answer_bytes(rq, out.raw, 12, kernelBuf); }
+    out.raw[17] |= 0x80;   // WCLDeviceConfiguration::isHeSupported (capability bit 143)
+    return answer_bytes(rq, out.raw, 23, kernelBuf); }
   case kPhyMode: {
     // APPLE80211_MODE_*: auto, 11a, 11b, 11g, 11n, 11ac (0x80), 11ax (0x100).  Turbo modes are not implemented.
     static const uint32_t supported = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x80 | 0x100;

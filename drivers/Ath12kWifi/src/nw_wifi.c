@@ -357,11 +357,14 @@ int nw_wifi_step(void) {
   wmi_stuck();
 #endif
   static u64 next_signal;
-  static char last_link[128];
+  static char last_link[128]; static u64 next_link_log;
   if (nw_wifi_stats.stage >= 4 && lx_now_ms() >= next_signal) {
     next_signal = lx_now_ms() + 1000;
     char link[128]; nw_wifi_link_state(link, sizeof(link));
-    if (link[0] && strcmp(link, last_link)) { snprintf(last_link, sizeof last_link, "%s", link); lx_log(6, "wifi: link %s", link); }
+    if (link[0] && strcmp(link, last_link)) {
+      snprintf(last_link, sizeof last_link, "%s", link);
+      if (lx_now_ms() >= next_link_log) { next_link_log = lx_now_ms() + 60000; lx_log(6, "wifi: link %s", link); }
+    }
     receive_report();
   }
   const unsigned f = nw_wifi_stats.frames; const int moved = f != last_frames; last_frames = f;
