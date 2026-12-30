@@ -60,7 +60,7 @@ struct nw_wifi_status {
   uint32_t state; int32_t result; uint8_t bssid[6]; uint8_t ssid_len; uint8_t ssid[32];
   uint32_t freq_mhz; int8_t signal_dbm; uint8_t mac[6]; uint32_t channels, tx_rate_100kbps;
   /* Negotiated link and the most recent transmit rate reported by the firmware; zero until a station is associated. */
-  uint32_t tx_width_mhz; uint32_t tx_gi_ns; uint8_t tx_phy, tx_mcs, tx_nss, reserved;
+  uint32_t tx_width_mhz; uint32_t tx_gi_ns; uint8_t tx_phy, tx_mcs, tx_nss, ap_nss;
 };
 enum {
   NW_CSUM_RX_VALID = 1u << 0,

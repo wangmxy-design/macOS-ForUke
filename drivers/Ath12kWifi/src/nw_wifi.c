@@ -157,7 +157,7 @@ void nw_wifi_link_state(char *text, int size) {
   unsigned gi = (flags & RATE_INFO_FLAGS_HE_MCS)
       ? (info.txrate.he_gi == NL80211_RATE_INFO_HE_GI_1_6 ? 1600 : info.txrate.he_gi == NL80211_RATE_INFO_HE_GI_3_2 ? 3200 : 800)
       : (flags & RATE_INFO_FLAGS_SHORT_GI) ? 400 : (flags ? 800 : 0);
-  nw_mainline_rate_update(state.bssid, rate, phy, width, info.txrate.mcs, info.txrate.nss, gi);
+  nw_mainline_rate_update(state.bssid, rate, phy, width, info.txrate.mcs, info.txrate.nss, gi, info.txrate.nss);
   if (info.rssi_comb) {
     int signal = (s8)info.rssi_comb;
     if (!test_bit(WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT, ar->ab->wmi_ab.svc_map))

@@ -853,13 +853,8 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
     if (rq.req_len == sizeof(uint32_t)) return copy_out(rq, &mbps, sizeof mbps, kernelBuf);
     uint32_t rd[2 + 4] = { 1, 1, mbps, 0, 0, 0 };
     return copy_out(rq, rd, sizeof rd, kernelBuf); }
-  case kGuardInterval: {
-    const uint32_t v[2] = { 1, st.state == NW_STA_UP ? st.tx_gi_ns : 0 };
-    return copy_out(rq, v, sizeof v, kernelBuf); }
-  case kMcs: {
-    const uint32_t mcs = st.state == NW_STA_UP ? static_cast<uint32_t>(st.tx_mcs) : 0u;
-    const uint32_t v[2] = { 1, mcs };
-    return copy_out(rq, v, sizeof v, kernelBuf); }
+  case kGuardInterval: return answer_value(rq, st.state == NW_STA_UP ? st.tx_gi_ns : 0, kernelBuf);
+  case kMcs: return answer_value(rq, st.state == NW_STA_UP ? static_cast<uint32_t>(st.tx_mcs) : 0u, kernelBuf);
   case kMcsVht: {
     // struct apple80211_mcs_vht_data: version, index, nss, bandwidth (MHz), guard interval (ns).
     const uint32_t
@@ -868,12 +863,10 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
     const uint32_t v[5] = { 1, mcs, nss,
                             st.state == NW_STA_UP ? st.tx_width_mhz : 0, st.state == NW_STA_UP ? st.tx_gi_ns : 0 };
     return copy_out(rq, v, sizeof v, kernelBuf); }
-  case kTxNss: case kNss: {
-    // struct apple80211_{tx_,}nss_data: version, nss (padded to 8 bytes).
-    uint32_t v[2] = { 1, 0 };
-    if (st.state == NW_STA_UP) reinterpret_cast<uint8_t *>(v)[4] = st.tx_nss;
-    return copy_out(rq, v, sizeof v, kernelBuf); }
-  case kMaxNssForAp: return answer_value(rq, st.state == NW_STA_UP ? st.tx_nss : 0, kernelBuf);
+  // These single-value GETs are issued both as 0-byte scalar queries (answer in req_val) and with a
+  // caller buffer ({version, value}).  answer_value() answers each form.
+  case kTxNss: case kNss: return answer_value(rq, st.state == NW_STA_UP ? static_cast<uint32_t>(st.tx_nss) : 0u, kernelBuf);
+  case kMaxNssForAp: return answer_value(rq, st.state == NW_STA_UP ? static_cast<uint32_t>(st.ap_nss) : 0u, kernelBuf);
   case kTxPower: return answer_value(rq, 15, kernelBuf);
   case kDriverVersion: case kHardwareVersion: { const char *v = type == kDriverVersion ? "nativewifi 1" : "WCN6750"; strlcpy(reinterpret_cast<char *>(out.raw), v, 256); return copy_out(rq, out.raw, 256, kernelBuf); }
   case kCountryCode: { char cc[3]; country(cc); return answer_bytes(rq, cc, 3, kernelBuf); }   // the two letters and a NUL (the daemon asks with a 3-byte buffer)

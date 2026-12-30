@@ -193,7 +193,7 @@ void nw_wifi_link_state(char *text, int size)
 	struct ieee80211_hw *hw = dev && dev->ieee80211_ptr
 		? wiphy_to_ieee80211_hw(dev->ieee80211_ptr->wiphy) : 0;
 	struct rate_info rate = {};
-	u8 phy = 0, mcs = 0, nss = 0;
+	u8 phy = 0, mcs = 0, nss = 0, ap_nss = 0;
 	unsigned width = 0, gi = 0;
 	bool have_sta = false, have_txrate = false;
 
@@ -207,7 +207,11 @@ void nw_wifi_link_state(char *text, int size)
 			have_sta = true;
 			phy = sta_phy(ls);
 			width = sta_width_mhz(ls->bandwidth);
-			nss = ls->rx_nss ? ls->rx_nss : 1;
+			/* The peer's rx_nss counts the AP's advertised streams; the
+			 * driver's peer_nss is clamped to our own chains and is the right
+			 * fallback stream count for the negotiated link. */
+			nss = arsta->peer_nss ? arsta->peer_nss : (ls->rx_nss ? ls->rx_nss : 1);
+			ap_nss = ls->rx_nss ? ls->rx_nss : 1;
 			rate = arsta->txrate;
 			if (!rate.flags && !rate.legacy)
 				rate = arsta->last_txrate;
@@ -238,7 +242,7 @@ void nw_wifi_link_state(char *text, int size)
 			nss = rate.nss;
 		gi = (rate.flags & RATE_INFO_FLAGS_SHORT_GI) ? 400 : 800;
 	} else if (rate.flags & RATE_INFO_FLAGS_MCS) {
-		mcs = rate.mcs & 7;
+		mcs = rate.mcs;   /* HT encodes the stream count above MCS bit 2 */
 		nss = rate.nss ? rate.nss : ((rate.mcs >> 3) + 1);
 		gi = (rate.flags & RATE_INFO_FLAGS_SHORT_GI) ? 400 : 800;
 	} else {
@@ -248,7 +252,7 @@ void nw_wifi_link_state(char *text, int size)
 	}
 
 	unsigned bitrate = cfg80211_calculate_bitrate(&rate);
-	nw_mainline_rate_update(state.bssid, bitrate, phy, width, mcs, nss, gi);
+	nw_mainline_rate_update(state.bssid, bitrate, phy, width, mcs, nss, gi, ap_nss);
 
 	snprintf(text, size, "freq %u rssi %d %s %u MHz mcs %u nss %u gi %u tx %u.%u Mbps%s",
 	         state.freq_mhz, state.signal_dbm, phy_name(phy), width, mcs, nss, gi,
