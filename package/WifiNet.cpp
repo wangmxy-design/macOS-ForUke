@@ -795,8 +795,10 @@ int apple80211(bool set, apple80211req &rq, bool kernelBuf = false) {
     // APPLE80211_M_DRIVER_AVAILABLE (event 55) before allowing Auto-Join. Because airportd
     // opens its event socket after sheng_wifi_net_start(), re-post event 55 (rate-limited)
     // when airportd queries kOpMode so Auto-Join transitions out of DriverUnavailable.
+    // Stop once the link is up: airportd treats a new DriverAvailable as a reason to
+    // re-evaluate/join, and repeating it forever causes spontaneous re-joins.
     static uint64_t lastAvailAt;
-    if (gPower) {
+    if (gPower && st.state != NW_STA_UP) {
       const uint64_t now = mach_absolute_time();
       uint64_t next = 0;
       clock_interval_to_deadline(15000, kMillisecondScale, &next);
