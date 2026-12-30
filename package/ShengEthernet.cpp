@@ -484,6 +484,14 @@ public:
     // Type 0 is the wireless framework's connection; the family's own types stay the family's.
     IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type, IOUserClient **handler) override {
         if (type != 0) return IOEthernetInterface::newUserClient(owningTask, securityID, type, handler);
+        // airportd opens en0 as soon as the interface is published, which is before
+        // the Wi-Fi module has installed its Apple80211 callbacks (WifiNet's attach
+        // happens after the radio firmware starts). Returning kIOReturnNotReady here
+        // makes airportd mark the driver unavailable and retry only about 60 s later.
+        // Hold the open briefly instead: the callback installation is on an
+        // independent kernel thread and normally completes within a few seconds.
+        for (unsigned waited = 0; waited < 6000 && !(isAwdl ? gAwdlKernelRequest : gWifiKernelRequest); waited += 10)
+            IOSleep(10);
         if (!(isAwdl ? gAwdlKernelRequest : gWifiKernelRequest)) return kIOReturnNotReady;
         ShengWifiUserClient *client = OSTypeAlloc(ShengWifiUserClient);
         if (!client || !client->initWithTask(owningTask, securityID, type)) { OSSafeReleaseNULL(client); return kIOReturnNoMemory; }
