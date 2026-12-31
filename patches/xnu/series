@@ -290,3 +290,8 @@ zzzzzzzzzz-sheng-sigp-reinit-assert.patch
 # in vfs_getattr() so App Store (Xcode), PackageKit, and Finder see full Data volume
 # free space instead of the ~2.9 GB sealed System Cryptex DMG.
 ../xnu-12377/macos-rootfs-statfs-data-space.patch
+
+# macos-materialize-library-apple: materialize /Library/Apple from the read-only
+# template before launchd starts, so system_installd sees a real writable directory
+# under SIP (fixes PKInstallErrorDomain Code=100 for Xcode / Apple .pkg installs).
+../xnu-12377/macos-materialize-library-apple.patch
