@@ -1,0 +1,210 @@
+diff --git a/iokit/Kernel/IORegistryEntry.cpp b/iokit/Kernel/IORegistryEntry.cpp
+--- a/iokit/Kernel/IORegistryEntry.cpp
++++ b/iokit/Kernel/IORegistryEntry.cpp
+@@ -41,6 +41,15 @@
+ 
+ #include "IOKitKernelInternal.h"
+ 
++#include <IOKit/IOPlatformExpert.h>
++#include <libkern/OSKextLibPrivate.h>
++#include <libkern/OSAtomic.h>
++#include <libkern/crypto/sha2.h>
++#include <pexpert/device_tree.h>
++#include <ptrauth.h>
++
++extern "C" boolean_t preemption_enabled(void);
++
+ /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+ 
+ #define super OSObject
+@@ -832,6 +841,178 @@
+ 	return obj;
+ }
+ 
++/*
++ * uke: FairPlayIOKit's by-name lookups of iBoot device-tree identity properties
++ * miss on this board because its ADT has no unique-device-id, serial-number or
++ * product-id. FairPlayIOKit reports those misses as -42651 and cannot complete
++ * local FairPlay state wrapping, which makes App Store packages fail to decode
++ * (ASDErrorDomain 710). Derive deterministic values from /chosen unique-chip-id,
++ * exactly as UniXNU-sheng's FairPlayIdentity implementation does, and expose them
++ * only to com.apple.driver.FairPlayIOKit (plus the scrambler version that
++ * fairplaydeviceidentityd reads from /defaults).
++ */
++namespace {
++
++enum UkeFairPlayValue {
++	kUkeFpSerial = 0,
++	kUkeFpMlbSerial = 1,
++	kUkeFpUniqueDeviceId = 2,
++	kUkeFpProductId = 3,
++	kUkeFpValueCount = 4,
++};
++
++static OSData *volatile gUkeFairPlayValues[kUkeFpValueCount];
++
++static bool
++ukeFpChipId(uint64_t *chip)
++{
++	DTEntry chosen = nullptr;
++	const void *value = nullptr;
++	unsigned int size = 0;
++
++	if (SecureDTLookupEntry(nullptr, "/chosen", &chosen) != kSuccess ||
++	    SecureDTGetProperty(chosen, "unique-chip-id", &value, &size) != kSuccess ||
++	    value == nullptr || size < sizeof(*chip)) {
++		return false;
++	}
++	memcpy(chip, value, sizeof(*chip));
++	return *chip != 0;
++}
++
++static bool
++ukeFpCallerIsFairPlayIOKit(const void *caller)
++{
++	static const char bundle[] = "com.apple.driver.FairPlayIOKit";
++	OSKextLoadedKextSummary summary;
++
++	if (caller == nullptr || !preemption_enabled()) {
++		return false;
++	}
++	if (OSKextGetLoadedKextSummaryForAddress(caller, &summary) != KERN_SUCCESS) {
++		return false;
++	}
++	return strncmp(summary.name, bundle, sizeof(bundle) - 1) == 0;
++}
++
++static OSData *
++ukeFpValue(UkeFairPlayValue kind)
++{
++	if (OSData *ready = gUkeFairPlayValues[kind]) {
++		return ready;
++	}
++
++	OSData *made = nullptr;
++	if (kind == kUkeFpProductId) {
++		static const uint8_t productId[20] = {
++			0xd7, 0xd8, 0xc5, 0x29, 0xda, 0x92, 0xe0, 0x37, 0xb5, 0xc4,
++			0xef, 0x4d, 0x7b, 0x51, 0x76, 0x5b, 0x65, 0x7f, 0x1d, 0xe5
++		};
++		made = OSData::withBytes(productId, sizeof(productId));
++	} else {
++		uint64_t chip = 0;
++		if (!ukeFpChipId(&chip)) {
++			return nullptr;
++		}
++
++		const char *label;
++		switch (kind) {
++		case kUkeFpSerial:
++			label = "UniXNU FairPlay serial-number";
++			break;
++		case kUkeFpMlbSerial:
++			label = "UniXNU FairPlay mlb-serial-number";
++			break;
++		case kUkeFpUniqueDeviceId:
++			label = "UniXNU FairPlay unique-device-id";
++			break;
++		default:
++			return nullptr;
++		}
++
++		static const char alphabet[] = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
++		uint8_t digest[SHA256_DIGEST_LENGTH];
++		uint8_t value[32];
++		SHA256_CTX context;
++
++		SHA256_Init(&context);
++		SHA256_Update(&context, label, strlen(label));
++		SHA256_Update(&context, &chip, sizeof(chip));
++		SHA256_Final(digest, &context);
++		memset(value, 0, sizeof(value));
++
++		if (kind == kUkeFpUniqueDeviceId) {
++			memcpy(value, digest, 16);
++			made = OSData::withBytes(value, 16);
++		} else {
++			unsigned int length = (kind == kUkeFpSerial) ? 10u : 17u;
++			for (unsigned int i = 0; i < length; i++) {
++				value[i] = (uint8_t)alphabet[digest[i] % (sizeof(alphabet) - 1)];
++			}
++			made = OSData::withBytes(value, sizeof(value));
++		}
++
++		memset(digest, 0, sizeof(digest));
++		memset(value, 0, sizeof(value));
++	}
++
++	if (made == nullptr) {
++		return nullptr;
++	}
++	if (!OSCompareAndSwapPtr(nullptr, made, (void *volatile *)&gUkeFairPlayValues[kind])) {
++		made->release();
++	}
++	return gUkeFairPlayValues[kind];
++}
++
++static OSObject *
++ukeFpFallback(const IORegistryEntry *entry, const char *key, const void *caller)
++{
++	if (entry == nullptr || key == nullptr) {
++		return nullptr;
++	}
++
++	if (strcmp(key, "fp-identity-scrambler-version") == 0) {
++		static const uint32_t version = 2;
++		static OSData *versionData = nullptr;
++		if (versionData == nullptr) {
++			OSData *made = OSData::withBytes(&version, sizeof(version));
++			if (made != nullptr &&
++			    !OSCompareAndSwapPtr(nullptr, made, (void *volatile *)&versionData)) {
++				made->release();
++			}
++		}
++		return versionData;
++	}
++
++	const bool isRoot = OSDynamicCast(IOPlatformExpertDevice, entry) != nullptr;
++	UkeFairPlayValue kind;
++
++	if (strcmp(key, "serial-number") == 0) {
++		if (!isRoot) {
++			return nullptr;
++		}
++		kind = kUkeFpSerial;
++	} else if (strcmp(key, "mlb-serial-number") == 0) {
++		if (!isRoot) {
++			return nullptr;
++		}
++		kind = kUkeFpMlbSerial;
++	} else if (strcmp(key, "unique-device-id") == 0) {
++		kind = kUkeFpUniqueDeviceId;
++	} else if (strcmp(key, "product-id") == 0) {
++		kind = kUkeFpProductId;
++	} else {
++		return nullptr;
++	}
++
++	if (!ukeFpCallerIsFairPlayIOKit(caller)) {
++		return nullptr;
++	}
++	return ukeFpValue(kind);
++}
++
++} /* namespace */
++
+ OSObject *
+ IORegistryEntry::getProperty( const char * aKey) const
+ {
+@@ -839,6 +1020,11 @@
+ 	OSObject * obj = getProperty( tmpKey );
+ 
+ 	tmpKey->release();
++	if (obj == nullptr && aKey != nullptr) {
++		const void *caller =
++		    ptrauth_strip(__builtin_return_address(0), ptrauth_key_return_address);
++		obj = ukeFpFallback(this, aKey, caller);
++	}
+ 	return obj;
+ }
+ 

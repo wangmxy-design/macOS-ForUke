@@ -1268,6 +1268,10 @@ sleep-disabled = 1
 # already allowed. kern.hv_vmm_present is informational. If a future round regresses in a place that branches
 # on VM presence, this single line is the suspect and can be dropped together with its two kernel_args.
 "vmm-present" = 1
+# fairplaydeviceidentityd reads this from IODeviceTree:/defaults. Apple's
+# DeviceTree.k114cap sets it to 2; without it the first FairPlay Streaming key
+# request logs a FairPlayIOKit getDeviceProperty miss (-42651).
+"fp-identity-scrambler-version" = 2
 # AppleImage4 matches on /defaults, not /chosen (see the evb10 device record), so the security state it
 # consults before reading a nonce slot has to be here. Values as in the community's working QEMU reference.
 certificate-production-status = 0

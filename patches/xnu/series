@@ -299,3 +299,11 @@ zzzzzzzzzz-sheng-sigp-reinit-assert.patch
 # uke profile: unlink1 is already __private_extern__ in bsd/vfs/vfs_syscalls.c,
 # but kern_exec.c needs the prototype for the materializer above.
 ../xnu-12377/macos-materialize-unlink1-prototype.patch
+
+# uke-fairplay-dt-identity: FairPlayIOKit (and fairplaydeviceidentityd) look up
+# unique-device-id, root serial-number/mlb-serial-number and the K114cAP
+# product-id in the device tree. This board's ADT has none of them, so
+# FairPlayIOKit logs -42651 and local FairPlay state wrapping / App Store
+# package decryption fails (ASDErrorDomain 710). Synthesize the documented
+# UniXNU-sheng identities from /chosen unique-chip-id for FairPlayIOKit only.
+../xnu-12377/uke-fairplay-dt-identity.patch
