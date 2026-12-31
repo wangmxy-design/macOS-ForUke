@@ -327,6 +327,11 @@ jobs:
           export CCC_OVERRIDE_OPTIONS="# +-Wno-error=missing-designated-field-initializers +-Wno-error=unused-but-set-global +-Wno-shadow-header +-Wno-unknown-warning-option"
 
           (cd UniXNU && ./unixnu defconfig ${{ env.UKE_DEFCONFIG }} -D ../UniXNU-uke && ./unixnu tree -D ../UniXNU-uke)
+          # FairPlay UID1 selectors for Mac App Store / fairplayd. The target tree's drivers/NativeAES is a symlink
+          # into UniXNU/drivers/SoftwareAES, so patch the core submodule after the tree has been staged.
+          test -f UniXNU/drivers/SoftwareAES/NativeAES.cpp || git -C UniXNU submodule update --init --recursive drivers/SoftwareAES
+          git -C UniXNU/drivers/SoftwareAES apply "$GITHUB_WORKSPACE/UniXNU-uke/patches/softwareaes-fairplay-uid1.patch"
+          grep -q 'kFairPlayKeySelector899' UniXNU/drivers/SoftwareAES/NativeAES.cpp
           OUT=$(cd UniXNU && ./unixnu status --json -D ../UniXNU-uke | python3 -c 'import json,sys;print(json.load(sys.stdin)["output"])')
           echo "UKE_OUT_DIR=$OUT" >> "$GITHUB_ENV"
           TREE="$OUT/tree"

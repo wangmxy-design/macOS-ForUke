@@ -1,0 +1,136 @@
+--- a/drivers/SoftwareAES/NativeAES.cpp
++++ b/drivers/SoftwareAES/NativeAES.cpp
+@@ -19,19 +19,50 @@
+ volatile uint32_t native_aes_completed = 0;
+ volatile uint32_t native_aes_unsupported_key = 0;
+ volatile uint32_t native_aes_nonce_key_uses = 0;
++volatile uint32_t native_aes_fairplay_key_uses = 0;
+ // The bytes of the completed requests and the time spent in them (mach_absolute_time ticks), for a board's log: together with
+ // native_aes_completed they show whether anything sends bulk data through this provider and at what rate it is served.
+ volatile uint64_t native_aes_bytes = 0, native_aes_ticks = 0;
+ }
+ 
+-// Selector 0x8a4: the device key AppleImage4 entangles its boot nonce with (_darwin_el2_entangle_nonce: 128 bits, zero key bytes,
+-// selector 0x8a4, CBC). On Apple hardware it is derived from the UID key; AppleImage4 panics when the request fails ("encryption
+-// failed: 0xe00002c7", macOS run47, from a nonce sysctl as System Settings opened). This board has no hardware key, so the stand-in is
+-// derived from /chosen/unique-chip-id: unique to the device and stable, but not secret from software, which the service's
+-// NativeAESSoftwareKeysOnly property states. Every other hardware selector (the GID keys that decrypt firmware, the raw UID key) stays
+-// unsupported: a made-up key there would hand back wrong plaintext instead of an error.
+-enum : uint32_t { kNonceEntangleSelector = 0x8a4 };
+-static bool nonceEntangleKey(IOAESKeyData *out)
++// Selector 0x8a4 is the boot-nonce key AppleImage4 entangles its nonce with (_darwin_el2_entangle_nonce). Selectors
++// 0x899, 0x89c and 0x89d are the UID1-derived wrapping keys FairPlayIOKit asks for while fairplayd initialises its state;
++// without them fairplayd exits immediately and Mac App Store downloads stall before decryption. On Apple hardware all four
++// are derived from the UID key. This board has no hardware key, so their stand-ins are derived from /chosen/unique-chip-id:
++// unique to the device and stable, but not secret from software, which the service's NativeAESSoftwareKeysOnly property
++// states. Every other hardware selector (the GID keys that decrypt firmware, the raw UID key) stays unsupported: a made-up
++// key there would hand back wrong plaintext instead of an error.
++enum : uint32_t {
++  kNonceEntangleSelector = 0x8a4,
++  kFairPlayKeySelector899 = 0x899,
++  kFairPlayKeySelector89c = 0x89c,
++  kFairPlayKeySelector89d = 0x89d,
++};
++
++static const char *
++derivedKeyLabel(unsigned selector, size_t *labelBytes)
++{
++  switch (selector) {
++  case kNonceEntangleSelector:
++    *labelBytes = sizeof("UniXNU software AES key 0x8a4");
++    return "UniXNU software AES key 0x8a4";
++  case kFairPlayKeySelector899:
++    *labelBytes = sizeof("UniXNU software AES key 0x899");
++    return "UniXNU software AES key 0x899";
++  case kFairPlayKeySelector89c:
++    *labelBytes = sizeof("UniXNU software AES key 0x89c");
++    return "UniXNU software AES key 0x89c";
++  case kFairPlayKeySelector89d:
++    *labelBytes = sizeof("UniXNU software AES key 0x89d");
++    return "UniXNU software AES key 0x89d";
++  default:
++    *labelBytes = 0;
++    return nullptr;
++  }
++}
++
++static bool
++derivedKey(const char *label, size_t labelBytes, IOAESKeyData *out)
+ {
+   uint64_t chip = 0;
+   if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+@@ -40,18 +71,34 @@
+     chosen->release();
+   }
+   if (!chip) return false;
+-  static const char label[] = "UniXNU software AES key 0x8a4";
+   unsigned char digest[SHA256_DIGEST_LENGTH];
+   SHA256_CTX context;
+   SHA256_Init(&context);
+-  SHA256_Update(&context, label, sizeof(label));
++  SHA256_Update(&context, label, labelBytes);
+   SHA256_Update(&context, &chip, sizeof(chip));
+   SHA256_Final(digest, &context);
+   memset(out, 0, sizeof(*out));
+   out->bits = 128;
+   memcpy(out->bytes, digest, 16);
+   cc_clear(sizeof(digest), digest);
++  cc_clear(sizeof(context), &context);
++  cc_clear(sizeof(chip), &chip);
+   return true;
++}
++
++static bool
++firstDerivedKeyUse(unsigned selector)
++{
++  uint32_t bit;
++  switch (selector) {
++  case kNonceEntangleSelector: bit = 1u << 0; break;
++  case kFairPlayKeySelector899: bit = 1u << 1; break;
++  case kFairPlayKeySelector89c: bit = 1u << 2; break;
++  case kFairPlayKeySelector89d: bit = 1u << 3; break;
++  default: return false;
++  }
++  static volatile uint32_t logged;
++  return (__atomic_fetch_or(&logged, bit, __ATOMIC_RELAXED) & bit) == 0;
+ }
+ 
+ class NativeAES : public IOAESAccelerator {
+@@ -63,7 +110,10 @@
+     return IOService::callPlatformFunction(name, wait, a, b, c, d);
+   }
+   const char *getAlgorithmName() override { return "AES-CBC"; }
+-  bool isKeySupported(unsigned selector) override { return selector == 0 || selector == kNonceEntangleSelector; }
++  bool isKeySupported(unsigned selector) override {
++    size_t labelBytes = 0;
++    return selector == 0 || derivedKeyLabel(selector, &labelBytes) != nullptr;
++  }
+   unsigned getSupportedOptions() override { return 1; }
+   IOReturn performAES(void *, void *, task_t, unsigned long long, IOAESIV *,
+                      IOAESOperation, IOAESKeyData *, IOAESCompletion, void *) override;
+@@ -189,9 +239,22 @@
+   if (!input || !output || !key || !iv || !bytes || (bytes & 15) ||
+       (key->bits != 128 && key->bits != 192 && key->bits != 256)) return kIOReturnBadArgument;
+   IOAESKeyData derived = {};
+-  if (key->selector == kNonceEntangleSelector && key->bits == 128 && nonceEntangleKey(&derived)) {
+-    __atomic_fetch_add(&native_aes_nonce_key_uses, 1, __ATOMIC_RELAXED);
+-    key = &derived;
++  if (key->bits == 128 && (operation == IOAESEncrypt || operation == IOAESDecrypt)) {
++    size_t labelBytes = 0;
++    const char *label = derivedKeyLabel(key->selector, &labelBytes);
++    if (label != nullptr && derivedKey(label, labelBytes, &derived)) {
++      if (key->selector == kNonceEntangleSelector) {
++        __atomic_fetch_add(&native_aes_nonce_key_uses, 1, __ATOMIC_RELAXED);
++      } else {
++        __atomic_fetch_add(&native_aes_fairplay_key_uses, 1, __ATOMIC_RELAXED);
++      }
++      if (firstDerivedKeyUse(key->selector)) {
++        IOLog("SoftwareAES: %s selector 0x%x served from /chosen/unique-chip-id\n",
++              key->selector == kNonceEntangleSelector ? "boot-nonce" : "FairPlay UID1",
++              key->selector);
++      }
++      key = &derived;
++    }
+   }
+   if (key->selector || (operation != IOAESEncrypt && operation != IOAESDecrypt)) {
+     __atomic_fetch_add(&native_aes_unsupported_key, 1, __ATOMIC_RELAXED);
