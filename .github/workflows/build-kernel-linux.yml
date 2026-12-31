@@ -510,6 +510,19 @@ jobs:
             echo "OTA_SIGNING_KEY not configured or kernel.macho missing; skipping Ed25519 signature."
           fi
 
+      - name: Ed25519 sign kernel artifact (if OTA_SIGNING_KEY set)
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          if [ -n "${OTA_SIGNING_KEY:-}" ] && [ -f artifacts/kernel.macho ]; then
+            python3 -c 'import cryptography' 2>/dev/null || python3 -m pip install --quiet cryptography
+            python3 UniXNU-uke/scripts/sign-ota.py sign-file \
+              --key-env OTA_SIGNING_KEY \
+              --in artifacts/kernel.macho \
+              --out artifacts/kernel.macho.sig
+            cat artifacts/kernel.macho.sig
+          fi
+
       - name: Upload Linux-built kernel artifact
         if: always()
         uses: actions/upload-artifact@v4

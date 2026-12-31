@@ -11,7 +11,7 @@
 - **Kernel & OS**: Native **16 KiB** ARM64 XNU (`__ARM_16K_PG__=1`, `hw.pagesize=16384`, 32 KiB kernel stacks) running macOS 27.3 (`26C5035r`, profile `macos-27.3-uke`, defconfig `uke-macos_defconfig`).
 - **Core Builder**: `TongHuaQWQ/UniXNU` (branch `macos`) — carries the `macos-27.3-uke` OS profile and xnu-12377 base series.
 - **SoC Layer**: `Allenwdk/UniXNU-sm7675-common` (pinned in `feeds.toml`, checked out as sibling `../UniXNU-sm7675-common`).
-- **GPU Metal Frontend (Decoupled)**: `TongHuaQWQ/NativeMetal` (branch `feat/uke-a732-v3-vsc-gmem` @ `cb282cf`, pinned in `feeds.toml`) — builds `NativeAdrenoMetalV2.bundle` independently from XNU.
+- **GPU Metal Frontend (Decoupled)**: `TongHuaQWQ/NativeMetal` (branch `pr/adreno-732-support` @ `7035cd1`, pinned in `feeds.toml`, paired with `patches/mesa/0001-ir3-spill-sparse-next-use-distance.patch` PR #102 Safari/WebKit OOM fix) — builds `NativeAdrenoMetalV2.bundle` independently from XNU.
 - **On-Device Updater**: [`TongHuaQWQ/UniXNU-Updater`](https://github.com/TongHuaQWQ/UniXNU-Updater) — native macOS AppKit app that detects 8 GB/12 GB RAM via `hw.memsize`, syncs the user's Fork, dispatches GitHub Actions CI, downloads artifacts, and handles on-device updates/rollback.
 
 ### Key Directories
@@ -89,7 +89,7 @@ The repository uses **decoupled CI workflows** so kernel, GPU, and auth/store us
   - `kernel-linux` / `kernel` completes with `unresolved closure references: 0; stubbed functions: 0`, `ptrauth IOService::_Dispatch mismatches: 0`, `native.macho` ~30 MiB, `kernel.macho` ~137 MiB.
 
 ### 3.2 Build `NativeAdrenoMetalV2.bundle` (`build-nativemetal-v2.yml`)
-- **What it does**: Independently checks out `NativeMetal` (default from `feeds.toml`: `TongHuaQWQ/NativeMetal@cb282cf`) + pinned Mesa (`manifests/mesa_pin.json`: `85fda3b36405`), installs `llvm ninja bison flex glslang` + Python venv (`meson mako pyyaml packaging setuptools`) + Rust `rust-src`, runs `scripts/build-nativemetal-v2.py` + `scripts/rust-pac-rewrite.py` + ad-hoc `codesign`, and uploads **`uke-nativemetal-v2`** (`NativeAdrenoMetalV2.bundle` + `NativeAdrenoMetalV2.sha256`).
+- **What it does**: Independently checks out `NativeMetal` (default from `feeds.toml`: `TongHuaQWQ/NativeMetal` `pr/adreno-732-support` @ `7035cd1`, A732 V3b HW-VSC + Binning VS + Empty-Tile Skip + Per-Draw SDS + Bpp-aware CCU) + pinned Mesa (`manifests/mesa_pin.json`) + `patches/mesa/0001-ir3-spill-sparse-next-use-distance.patch` (PR #102 OOM fix), installs `llvm ninja bison flex glslang` + Python venv (`meson mako pyyaml packaging setuptools`) + Rust `rust-src`, runs `scripts/build-nativemetal-v2.py` + `scripts/rust-pac-rewrite.py` + ad-hoc `codesign`, and uploads **`uke-nativemetal-v2`** (`NativeAdrenoMetalV2.bundle`, `NativeAdrenoMetalV2.sha256`, optional Ed25519 `NativeAdrenoMetalV2.sig`).
 - **Dispatch via GitHub CLI (`gh`)**:
   ```sh
   gh workflow run build-nativemetal-v2.yml
@@ -99,10 +99,10 @@ The repository uses **decoupled CI workflows** so kernel, GPU, and auth/store us
 - **Note on Updating `NativeAdrenoMetalV2`**: It is a userspace Metal bundle, NOT linked into XNU. Under native AMFI, updating it does **not** require rebuilding XNU — just repack `gpuaddon` + update `nativemetal-v2` CDHash in `/Library/Application Support/UniXNUUpdater/trust-registry.json` (handled automatically by `UniXNU-Updater`).
 
 ### 3.3 Build `UniXNU/AppleAuthStore` (`build-apple-auth-store.yml`)
-- **What it does**: Runs on `macos-latest`, executes all 6 ASan+UBSan host unit tests in `UniXNU/AppleAuthStore`, cross-compiles `libunixnu_apple_auth_store.dylib` and `unixnu-anisetted` with `--pagesize 16384`, emits `manifest.json` (SHA-256 + 16K CDHash + required XNU patch list), and uploads **`uke-apple-auth-store`**.
+- **What it does**: Runs on `macos-15`, executes all 6 host unit tests in `UniXNU/AppleAuthStore`, adapts build scripts & process aliases for macOS 27.3 (`App Store`, `System Settings`, `AppleIDSettings`, `com.apple.iCloudHelper`, `storeuid`, `storekitagent`, `storeaccountd`, `commerce`) plus per-device `+[AMSDevice deviceGUID]` (`en0` MAC fallback), cross-compiles the **three-piece stack** (`libunixnu_apple_auth_store.dylib` + `unixnu-anisetted` `:6969` + `unixnu-sapd` `:8099` Unicorn v2.1.1) with `--pagesize 16384`, bundles `fetch-fp-engines.py`, emits `manifest.json` (SHA-256 + 16K CDHashes + optional Ed25519 `.sig`), and uploads **`uke-apple-auth-store`**.
 - **Dispatch via GitHub CLI (`gh`)**:
   ```sh
-  gh workflow run build-apple-auth-store.yml -f pagesize=16384
+  gh workflow run build-apple-auth-store.yml -f platform=macos -f pagesize=16384
   ```
 
 ---
@@ -133,6 +133,85 @@ This repository targets **8 GB as the primary hardware-verified SKU** (`7.19 GiB
   sysctl hw.memsize vm.pages vm.pages_excluded vm.compressor.swap_high_pct vm.compressor.pages_compressed_limit
   ioreg -p IODeviceTree -n chosen | grep -E "darwinboot-memory|dram-"
   ```
+
+---
+
+## 3.6 Storage Architecture: 256 GB UFS 4.0 Primary, 8+128 GB UFS 3.1 Auto-Compatible
+
+This repository targets **8+256 GB (UFS 4.0)** as the primary hardware-verified SKU while keeping **8+128 GB (UFS 3.1)** compatible in the **same universal 16K kernel & UEFI** — do **NOT** disable MCQ globally or fork a separate 128 GB kernel.
+
+### Hardware Differences on 8+128 GB Units (Verified Against Stock Factory Image & `uke-linux#20`)
+- **Identical**: SoC (SM7675), 8 GB DRAM layout, stock DTBO (single board entry `0x08 0x00`), UEFI (`boot.img`), GPT LUN 0–5 layout (`boot_a`/`vendor_boot_a` = 96 MiB, `super` ≈ 11 GiB), and the 32 MiB `userdata` tail log (dynamically computed from GPT `last_lba`).
+- **Different**:
+  1. **UFS 3.1 flash** (e.g., SK hynix `HN8T05DEHKX073`, `bSpecVersion = 0x0310`) instead of UFS 4.0 (`0x0400`). Even though the SM7675 host controller reports UFSHCI `ver=0x400` and `CAP.MCQS=1`, enabling MCQ on UFS 3.1 triggers `OCS error = 4` reset storms under heavy writes.
+  2. **Smaller `userdata` partition** (~104–106 GiB usable vs. ~225 GiB on 256 GB). The default `192 GiB` APFS Data seed will be rejected by `native_ufs_store_open()` (`reason = "size"`).
+
+### How the Universal Kernel Handles Both Automatically
+- `drivers/ShengUfs/NativeUfs.cpp` (`enableUfsMcq()`): before enabling 8-queue MCQ, the driver queries UFS Device Descriptor `bSpecVersion` (offset `0x10..0x11`) on bring-up slot 0:
+  - **256 GB / 512 GB UFS 4.0 (`devSpec >= 0x0400`)**: proceeds unchanged into full-speed 8-queue UFSHCI 4.0 MCQ (`gMcqStatus = 1`, `3.22 GB/s`).
+  - **8+128 GB UFS 3.1 (`0 < devSpec < 0x0400`)**: automatically stays in **Legacy single-doorbell mode** (`gMcqStatus = -7`), avoiding `OCS error = 4` without requiring custom `boot-args`.
+  - **Overrides**: `native-ufs-mcq=0` forces Legacy mode on any device; `native-ufs-mcq=2` forces MCQ even on UFS 3.1 (testing only).
+
+### Step-by-Step Guide for 8+128 GB Users / Agents
+1. **Kernel & UEFI**: Use the **exact same** universal 16K `boot.img` and `vendor_boot.img` (`build-kernel-linux.yml` / `build-kernel-min.yml`, `ram_sku=auto`). Do **not** modify `board.toml` or disable MCQ globally.
+2. **Build an 80 GiB APFS Data Seed (REQUIRED — do NOT use the 192 GiB seed)**:
+   - **Via GitHub Actions** (`build-data-seed.yml`): dispatch with `data_gib=80` (leaves `80 + ~16.4 root + 1 log reserve ≈ 97.4 GiB < 104 GiB`), keeping `volume_uuid=BB2462E2-040E-4F82-9C69-CACB7A872551`.
+   - **Or locally on macOS**:
+     ```sh
+     sudo python3 scripts/make-macos-data-seed.py "$OS_IMAGE" build/macos-data-seed/data.dbr \
+       --gib 80 \
+       --volume-uuid BB2462E2-040E-4F82-9C69-CACB7A872551
+     ```
+   - First-time initialization: boot once with `data-reset=1` so the 80 GiB `SHNGDATA` store is written at the end of `userdata`, then remove `data-reset=1`.
+3. **Display / Touch Panel Variant Check (Independent of Storage Size)**:
+   - Stock `uke` ships two `o82` panels (CSOT `42 02 0b` and Tianma `36 02 0a`). Default builds embed `novatek_nt36532_o82_fw_csot.bin`; if touch does not respond on a Tianma unit, swap in `novatek_nt36532_o82_fw_tm.bin` (listed in `proprietary-files.txt`).
+4. **Verification & Diagnostics on 8+128 GB Hardware**:
+   - Auto-fallback is compile/logic-verified and awaiting community 8+128 GB hardware reports. Collect:
+     ```sh
+     ioreg -rn NativeUfsBlock | grep UkeUfsDiag
+     # Expected on 8+128 GB UFS 3.1: spec=0x0310 ... mcq=-7
+     # Expected on 256/512 GB UFS 4.0: spec=0x0400 ... mcq=1
+     ```
+
+---
+
+## 3.7 End-to-End First-Time Installation Guide (Stock Android → Native 16K macOS 27.3)
+
+Use this checklist when guiding a user through a **brand-new installation** from stock Android (never skip Step 1):
+
+1. **Prerequisites & Mandatory Stock Backup**:
+   - Unlock the bootloader on Xiaomi Pad 7 / POCO Pad X1 (`uke`, SM7675, 8 GB / 12 GB, 128 GB / 256 GB / 512 GB).
+   - Boot TWRP or recovery and back up at minimum stock `boot_a.img` and `vendor_boot_a.img` (plus `modem` / `bluetooth` / `vendor` / `odm` if extracting firmware locally).
+   - **Emergency Android Rollback** (always works if `userdata` was not wiped for Android, or re-flash stock ROM):
+     ```sh
+     fastboot flash boot_a        /path/to/stock_boot_a.img
+     fastboot flash vendor_boot_a /path/to/stock_vendor_boot_a.img
+     fastboot --set-active=a
+     fastboot reboot
+     ```
+2. **Prepare the Four Flashable Artifacts** (via GitHub Actions on the user's Fork, or locally via `./unixnu`):
+   - **Unified 16K UEFI (`boot.img`)**: Run `build-uefi.yml` (streams DXE binaries from official Xiaomi CDN, produces 8G/12G unified `boot-uke-unified.img`).
+   - **16K Kernel (`kernel.macho`)**: Run `build-kernel-linux.yml` (`defconfig=uke-macos_defconfig`, `ram_sku=auto`, ~8 min, zero macOS queue).
+   - **GPU Plugin (`NativeAdrenoMetalV2.bundle`)**: Run `build-nativemetal-v2.yml` (produces `uke-nativemetal-v2`).
+   - **Root & APFS Data Seed (`userdata`)**:
+     - Prepare macOS 27.3 (`26C5035r`) root image (`./unixnu userdata -D ../UniXNU-uke-macOS`) and APFS Data seed (`build-data-seed.yml` or `scripts/make-macos-data-seed.py`):
+       - **256 GB / 512 GB**: `data_gib=192` (`volume_uuid=BB2462E2-040E-4F82-9C69-CACB7A872551`)
+       - **8+128 GB**: **MUST use `data_gib=80`** (see §3.6; `192 GiB` will be rejected on 128 GB `userdata`)
+     - Assemble initial `vendor_boot.img` (`./unixnu payload` + `./unixnu bootimg` with `kernel.macho`, `adt`, `vroot`, `gpuaddon`, `trustcache`, `scratch-data.img`).
+3. **First-Time Flash (Paired `boot_a` + `vendor_boot_a` + `userdata`)**:
+   ```sh
+   fastboot flash boot_a        boot-uke-unified.img
+   fastboot flash vendor_boot_a vendor_boot_initial.img
+   fastboot flash userdata      userdata-root.img
+   fastboot --set-active=a
+   fastboot reboot
+   ```
+   - On the **very first boot** to initialize the `SHNGDATA` APFS Data store at the tail of `userdata`, include `data-reset=1` in boot-args once, let macOS boot to Setup Assistant / desktop, then remove `data-reset=1` on subsequent boots so user data persists.
+4. **Post-First-Boot One-Stop Setup**:
+   - Complete §4.1 (`SecureToken` fix + `uke-sep-tool` + `com.uke.sep-sync.plist`) and §4.2 (`uke-rotationsync` + `/Applications/UniXNU Updater.app`).
+   - Run `python3 scripts/check-userland-components.py --strict` and install every MISSING `required`/`recommended` component (dynamic island, NPU/ANE, AppleAuthStore, etc. — see §4.4 and `docs/USERLAND-COMPONENTS.md`).
+   - Open **`UniXNU Updater.app`** → install **Apple ID / App Store / iCloud 套件** (`AppleAuthStore` three-piece stack + automatic FairPlay engine fetch + `auth_native_mode.txt=fast` + `cdpd_guard.txt=0` + writable `/System/Volumes/Data/Library/Apple` fix).
+   - From this point on, **all future kernel, UEFI, GPU, and userland updates run wirelessly on-device via `UniXNU Updater.app`** with A/B slot protection (no PC / fastboot required).
 
 ---
 
@@ -177,14 +256,49 @@ When helping a user bring up macOS 27.3 on `uke`, **flashing `boot.img` + `vendo
 3. **On-Device OTA Updater (`TongHuaQWQ/UniXNU-Updater`)**:
    - Install `/Applications/UniXNU Updater.app` from `TongHuaQWQ/UniXNU-Updater` releases.
    - Supports Linux/macOS dual-engine CI dispatch, in-place `vendor_boot` kernel & `NativeAdrenoMetalV2` updates, and persistent CDHash tracking via `/Library/Application Support/UniXNUUpdater/trust-registry.json` (prevents losing GPU or auth CDHashes across kernel updates).
+4. **Dynamic Island (`uke-island-setup` + `uke-bind-mount`)**:
+   - On-demand 26C5035r Dynamic Island (patches the installed `MenuBarAgent.app` copy in place, no Apple binary shipped). Source/plists: `tools/dynamic-island/`; exact commands: `docs/USERLAND-COMPONENTS.md` §灵动岛.
+   - Requires kernel bindfs support (already in `patches/xnu/series`) and the exact 26C5035r `MenuBarAgent` (15,876,048 B). Disable with `touch /private/var/db/uke-dynamic-island-disabled`.
+   - **TrustCache**: `uke-bind-mount` carries `com.apple.private.bindfs-allow`; a newly compiled binary not registered in the kernel trustcache is killed by AMFI (`Killed: 9`, verified on device). Reuse a trustcache-registered binary or register its CDHash in the trustcache first. `uke-island-setup` has no private entitlement and compiles/runs on its own. Known r24 trustcache CDHash: `181683a7fbc26a77e24c1034a867243a8915e032`.
+5. **Hexagon NPU / ANE (`x1e-aned`, `x1e-npud`, ...)**:
+   - Userland sources are pinned to `sqlsec/Snapdragon-Hackintosh` @ `c0d3d98` (`tools/npu/fetch-x1e-sources.sh` + `tools/npu/README.md`).
+   - **The kernel `X1ECdsp` / `ANEDriver` / `H11ANEIn` support is not yet in this public repository.** The health checker reports the userland paths as MISSING on public builds; do not claim NPU/ANE works until the kernel driver is upstreamed.
 
-### 4.3 Optional: Installing `UniXNU/AppleAuthStore` (Apple ID / iCloud / App Store / APNs)
-- **Step 1 — Apply Required Kernel Patches (if enabling dylib injection)**:
-  - From the `uke-apple-auth-store` artifact (`patches/xnu/`) or `UniXNU/AppleAuthStore/patches/xnu/`, apply `apple-auth-store-inject.patch` and `csops-entitlements-teamid.patch` to XNU before building the kernel (check idempotency with `git apply --reverse --check` first; keep boot-args opt-in).
-- **Step 2 — Remove Legacy Injectors (Mutually Exclusive)**:
-  - Uninstall/disable any legacy `libuke_appleid.dylib` LaunchAgents and `redwood_anisetted` (`com.uke.anisetted`) before installing `AppleAuthStore`.
-- **Step 3 — Install Userland Binaries & Register 16K CDHashes**:
-  - Install `libunixnu_apple_auth_store.dylib` and `unixnu-anisetted` from `uke-apple-auth-store` onto the persistent Data volume at fixed paths, configure a single `LaunchDaemon` (`launchctl bootout` before `launchctl bootstrap`), and record both 16K CDHashes from `manifest.json` into `/Library/Application Support/UniXNUUpdater/trust-registry.json` under component key `"apple-auth-store"` so every subsequent `vendor_boot` repack automatically preserves them in `kernel.macho.trustcache`.
+### 4.3 Optional: Installing `UniXNU/AppleAuthStore` (Apple ID / iCloud / App Store / Xcode)
+- **Recommended (One-Click via `UniXNU Updater.app`)**:
+  - Dispatch `build-apple-auth-store.yml` (`platform=macos`, `pagesize=16384`) on your Fork (or use the signed release catalog), then open **`UniXNU Updater.app`** → **「其他可用更新」** → install **Apple ID / App Store / iCloud 套件**.
+  - The Updater automatically installs the three-piece stack (`libunixnu_apple_auth_store.dylib`, `unixnu-anisetted` `:6969`, `unixnu-sapd` `:8099`), fetches official FairPlay engines (`libCoreFP.so`, `libstoreapi.so`) to `/private/var/db/unixnu-auth/fp-engines/`, seeds `auth_native_mode.txt=fast` and `cdpd_guard.txt=0` (if absent), converts read-only `/System/Volumes/Data/Library/Apple` symlink to a real writable directory (fixing `system_installd` `Code=100` for Xcode / Apple `.pkg`), registers all 3 16K CDHashes in `/Library/Application Support/UniXNUUpdater/trust-registry.json`, and repacks `vendor_boot` in place.
+- **Manual Notes**:
+  - Kernel injection patches (`apple-auth-store-inject.patch` + `csops-entitlements-teamid.patch`) are already included in `patches/xnu/series` and activate automatically only when `/Library/Application Support/UniXNU/AppleAuthStore/libunixnu_apple_auth_store.dylib` exists.
+  - Remove any legacy `libuke_appleid.dylib` or `redwood_anisetted` (`com.uke.anisetted`) before installing `AppleAuthStore` (mutually exclusive). See the bottom section **§4 Required macOS 27.3 Userland Configuration** for exact paths and diagnostics.
+
+### 4.4 Userland Component Health Check (MANDATORY for AI agents)
+
+Flashing `boot.img` + `vendor_boot.img` does **not** install the userland components.
+The machine-readable registry is [`userland-components.json`](userland-components.json)
+(rotation, SEP sync, Gunyah, dynamic island, NPU/ANE, AppleAuthStore, Turnip/Vulkan).
+
+```sh
+python3 scripts/check-userland-components.py             # human-readable
+python3 scripts/check-userland-components.py --strict     # non-zero if required/recommended missing
+python3 scripts/check-userland-components.py --json       # for agents
+```
+
+Rules for AI agents:
+1. After first boot, after every kernel/OTA update, and whenever the user reports a
+   missing feature (rotation, dynamic island, container, App Store), run the checker.
+2. For every `MISSING`/`PARTIAL` component with tier `required` or `recommended`, run
+   its `repair` command(s) from the output (or read `repair` in the JSON) and then run
+   the component's `verify` command.
+3. Components with `source_status: "not_in_repo"`/`"external"` cannot be built from this
+   repo alone — follow their `notes` (e.g. `TongHuaQWQ/TurnipDarwinWSI`, or the
+   maintainer's OTA release) instead of inventing binaries.
+4. Re-run `--strict` until it exits 0. Report any remaining blocker with its exact
+   missing paths and prerequisites.
+
+For a one-shot first install / repair, use `sudo python3 scripts/install-userland-components.py --apply`
+(it installs the signed `userland_updates` raw files from `ota-changelog.json`, verifies SHA-256,
+and bootstraps the LaunchDaemons — hot install, no reboot, no Release needed).
 
 ---
 
@@ -349,3 +463,46 @@ fastboot reboot
 6. **Before Publishing Upstream / PRs**:
    - Run `python3 scripts/porting-record.py check --device .` from the `UniXNU` checkout whenever `porting.toml` is updated.
    - Reference docs: [UniXNU Porting](https://unixnu.com/porting/), [Device Repositories](https://unixnu.com/porting/device-repository), [Components](https://unixnu.com/reference/components).
+
+---
+
+## OTA, Ed25519 Signing & Userland Configuration (`UniXNU-Updater`)
+
+> **Full Maintenance Runbook**: See [`docs/OTA-MAINTENANCE.md`](docs/OTA-MAINTENANCE.md) for step-by-step instructions on bumping per-component `0.0.1` SemVer versions, triggering kernel-coupled mandatory userland updates (`required_userland`), managing the developer local ledger (`component-versions.json`), and releasing `UniXNU-Updater`.
+
+### 1. Default CI Workflow & Dual Release Channels
+- **Default kernel workflow**: `.github/workflows/build-kernel-linux.yml` (pure Ubuntu Linux cross-build, ~8 min, zero macOS runner queue).
+- **Dual channels** (declared in `ota-catalog.json` and `ota-changelog.json`):
+  - **Stable (`稳定版`, default in `UniXNU Updater.app`)**: reads Ed25519-verified `ota-catalog.json` (`channels.stable`) + `ota-changelog.json` + GitHub Releases (`releases/latest`). Only bump `channels.stable.version` and tag `vX.Y.Z` after real-hardware verification.
+  - **Fast (`快更版`)**: tracks latest GitHub tag (`/tags?per_page=1`) and `main` HEAD green Linux CI builds.
+
+### 2. Ed25519 Artifact & Catalog Signing
+- Signing helper: `scripts/sign-ota.py` (RFC 8032 Ed25519, domain-separated `UX-ED25519-FILE-v1` and `UX-ED25519-MANIFEST-v1`).
+- CI workflows (`build-kernel-linux.yml`, `build-uefi.yml`, `build-apple-auth-store.yml`, `build-nativemetal-v2.yml`) automatically emit `.sig` files whenever repository secret `OTA_SIGNING_KEY` (`uxedpriv1:...`) is set.
+- **Never commit private keys** (`uxedpriv1:...`). Only commit public `.sig` files and the `uxed1:...` public key in `ota-catalog.json`.
+- Whenever you edit `ota-catalog.json` or `ota-changelog.json`, re-sign them before pushing:
+  ```sh
+  python3 scripts/sign-ota.py sign-manifest --key /path/to/ota-ed25519.priv --in ota-catalog.json --out ota-catalog.json.sig
+  python3 scripts/sign-ota.py sign-manifest --key /path/to/ota-ed25519.priv --in ota-changelog.json --out ota-changelog.json.sig
+  ```
+
+### 3. Adding New Companion Apps or Userland Components
+- Register new companion apps (`kind: "app_zip"`, installed to `/Applications/<Name>.app`) or userland components in `ota-catalog.json` under `components` and re-sign `ota-catalog.json.sig`. `UniXNU Updater.app` dynamically verifies and installs `app_zip` packages with SHA-256 + Ed25519 + `codesign` checks without requiring a new Updater release.
+- For local detection/repair (flashing does not install userland), add the component to `userland-components.json` (files, launchd labels, tier, source, repair, verify) so `python3 scripts/check-userland-components.py` reports it. See §4.4 and `docs/USERLAND-COMPONENTS.md`.
+- To publish repo-sourced userland components via OTA (no GitHub Release, no reboot): put the signed arm64 binaries in `prebuilt/userland/` (or reuse `tools/...` for plists/scripts), bump **only the changed component's individual SemVer** (`0.0.1` → `0.0.2`) in `PACKAGES` inside `scripts/publish-userland-ota.py`, then run `python3 scripts/publish-userland-ota.py --key <ota-ed25519.priv>` to refresh signed `userland_updates` in `ota-changelog.json` (+ re-signed `.sig`) and commit. If a kernel major update requires coupled userland updates, list them in `latest.required_userland` (`ota-changelog.json`) and `channels.stable.required_userland` (`ota-catalog.json`) — see `docs/OTA-MAINTENANCE.md`. Keep the prebuilt trustcache-approved `uke-bind-mount` (CDHash 181683a7...) — do not replace it with a fresh build without updating trustcache.
+- All userland binaries requiring AMFI TrustCache whitelisting must register their 16K CDHashes in `/Library/Application Support/UniXNUUpdater/trust-registry.json` (keyed by component name) so kernel, GPU, and `AppleAuthStore` updates never drop each other's signatures when repacking `vendor_boot`. Installed component versions are tracked in `/Library/Application Support/UniXNUUpdater/component-versions.json` (never add an "ignore version" UI button for end users).
+
+### 4. Required macOS 27.3 Userland Configuration (Verified on Real Hardware)
+When deploying or debugging the macOS 27.3 userland Apple ecosystem & installer stack (`AppleAuthStore` + App Store + Xcode + iCloud Passwords):
+- **Three-piece `AppleAuthStore` stack** (built by `build-apple-auth-store.yml`):
+  - `/Library/Application Support/UniXNU/AppleAuthStore/libunixnu_apple_auth_store.dylib` (includes macOS process aliases + `+[AMSDevice deviceGUID]` per-device `en0` MAC fallback)
+  - `/usr/local/bin/unixnu-anisetted` (`127.0.0.1:6969`, LaunchDaemon `org.unixnu.anisetted`) — generates unique per-device IDs in `/private/var/db/unixnu-auth/adi/state.json` on first run (never hardcode device IDs)
+  - `/usr/local/bin/unixnu-sapd` (`127.0.0.1:8099`, LaunchDaemon `org.unixnu.sapd`) + FairPlay engines (`libCoreFP.so`, `libstoreapi.so`) in `/private/var/db/unixnu-auth/fp-engines/`
+- **Runtime flags in `/private/var/db/unixnu-auth/`** (seeded automatically by `UniXNU Updater.app` if absent):
+  - `auth_native_mode.txt` = `fast` — required for App Store native `/auth/v1/native/fast` login
+  - `cdpd_guard.txt` = `0` — disables iOS non-SEP `cdpd` short-circuit so macOS 27.3 can enroll into Octagon (`otctl status` → `State: Ready`) and sync iCloud Passwords/Keychain
+- **Writable `/Library/Apple` for `system_installd`**:
+  - On UniXNU Data volumes, `/System/Volumes/Data/Library/Apple` must be a **real writable directory** copied from `/System/Library/Templates/Data/Library/Apple`, NOT a symlink back to the read-only rootfs. Otherwise `system_installd` fails with `PKInstallErrorDomain Code=100` when creating `/Library/Apple/System/Library/InstallerSandboxes` (blocking Xcode first-launch packages and Apple `.pkg` installs).
+- **Rootfs free-space mirroring (`patches/xnu-12377/macos-rootfs-statfs-data-space.patch`)**:
+  - Mirrors `/System/Volumes/Data` block counts onto `/` in `vfs_getattr()` so `appstoreagent`, `installer`, and Finder see full Data volume capacity instead of the ~2.9 GB sealed System Cryptex DMG (fixes `ASDErrorDomain Code=706` when installing Xcode).
+- **Diagnostic triage**: Users can click **「导出诊断…」** (`⌘D`) in `UniXNU Updater.app` to export a redacted desktop report containing slot state, Ed25519 policy, `AppleAuthStore`/FairPlay status, `auth_native_mode.txt`/`cdpd_guard.txt`, `/Library/Apple` type, `df -h`, `otctl` state line, GPU bundle hashes, and `trust-registry.json`.

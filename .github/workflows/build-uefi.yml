@@ -180,6 +180,19 @@ jobs:
           PY
           ls -lh out-uefi/
 
+      - name: Ed25519 sign UEFI artifact (if OTA_SIGNING_KEY set)
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          if [ -n "${OTA_SIGNING_KEY:-}" ] && [ -f out-uefi/boot-uke-unified.img ]; then
+            python3 -c 'import cryptography' 2>/dev/null || python3 -m pip install --quiet cryptography
+            python3 scripts/sign-ota.py sign-file \
+              --key-env OTA_SIGNING_KEY \
+              --in out-uefi/boot-uke-unified.img \
+              --out out-uefi/boot-uke-unified.img.sig
+            cat out-uefi/boot-uke-unified.img.sig
+          fi
+
       - name: Upload UEFI artifact
         uses: actions/upload-artifact@v4
         with:
@@ -187,6 +200,7 @@ jobs:
           path: |
             out-uefi/boot-uke-unified.img
             out-uefi/boot-uke-unified.img.sha256
+            out-uefi/boot-uke-unified.img.sig
           if-no-files-found: error
           retention-days: 14
 

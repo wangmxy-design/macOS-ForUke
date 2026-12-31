@@ -1596,6 +1596,37 @@ static void disableUfsMcqRollbackLegacy (void)
   hostStartQueue (&dummyWhy);
 }
 
+// Query UFS Device Descriptor bSpecVersion (offset 0x10..0x11) on bring-up slot 0 before
+// deciding whether to enable UFSHCI 4.0 MCQ. Never poisons gHost on unexpected replies so
+// primary 256/512 GB UFS 4.0 devices are unaffected.
+static bool hostQueryDevSpec (uint16_t *specOut)
+{
+  if (!specOut || gHost.poisoned) return false;
+  const UfsSlot slot = ufsSlot (0);
+  if (!hostClearUcd (slot)) return false;
+  const uint8_t tag = static_cast<uint8_t> (slot.entry);
+  uint8_t *ucd = slot.ucd;
+  ucd[0] = 0x16;                      // QUERY REQUEST
+  ucd[3] = tag;
+  ucd[5] = 0x01;                      // standard read request
+  ucd[12] = 0x01;                     // READ DESCRIPTOR
+  ucd[13] = 0x00;                     // Device Descriptor (idn=0)
+  ucd[14] = 0x00;                     // index=0
+  ucd[15] = 0x00;                     // selector=0
+  ucd[18] = 0x00;
+  ucd[19] = 0x12;                     // 18 bytes covers bSpecVersion at 0x10..0x11
+  uint32_t ocs = 0xf;
+  if (hostSubmit (slot, 0, 0, 200000, &ocs) != kIOReturnSuccess) return false;
+  const uint8_t *rsp = ucd + kRspOffset;
+  const uint32_t segLen = (static_cast<uint32_t> (rsp[10]) << 8) | rsp[11];
+  if (rsp[0] != 0x36 || rsp[2] != 0 || rsp[3] != tag || rsp[6] != 0 || rsp[8] != 0 ||
+      rsp[12] != 0x01 || rsp[13] != 0x00 || segLen < 0x12 || segLen > 512 - 32) {
+    return false;
+  }
+  *specOut = static_cast<uint16_t> ((static_cast<uint16_t> (rsp[32 + 0x10]) << 8) | rsp[32 + 0x11]);
+  return true;
+}
+
 static void enableUfsMcq (bool wide)
 {
   uint32_t wanted = 1;
@@ -1604,6 +1635,17 @@ static void enableUfsMcq (bool wide)
   const uint32_t ver = read32 (gHost.hc, kMcqRegVer);
   const uint32_t cap = read32 (gHost.hc, kMcqRegCap);
   if (ver < 0x400U || !(cap & kMcqCapSupported)) { gMcqStatus = -1; return; }
+  // 8+128 GB uke units ship UFS 3.1 (bSpecVersion=0x0310, e.g. SK hynix HN8T05DEHKX073) where
+  // UFSHCI 4.0 MCQ triggers OCS error=4 reset storms under heavy writes (uke-linux#20).
+  // Keep legacy single-doorbell mode automatically on UFS < 4.0 unless native-ufs-mcq=2 forces it;
+  // primary 256/512 GB UFS 4.0 (bSpecVersion >= 0x0400) proceeds unchanged into 8-queue MCQ.
+  if (wanted == 1) {
+    uint16_t devSpec = 0;
+    if (hostQueryDevSpec (&devSpec) && devSpec > 0 && devSpec < 0x0400U) {
+      gMcqStatus = -7;
+      return;
+    }
+  }
   const uint32_t mcqCap = read32 (gHost.hc, kMcqRegMcqCap);
   const uint32_t maxQ = ufsMcqMaxQueues (mcqCap);
   const uint32_t cfgOff = ufsMcqCfgOffset (mcqCap);

@@ -285,3 +285,8 @@ zzzzzzzzzz-sheng-sigp-reinit-assert.patch
 # disable) + CS_OPS_ENTITLEMENTS_BLOB / CS_OPS_TEAMID fallback for ad-hoc re-signed bundles.
 ../xnu-12377/apple-auth-store-inject.patch
 ../xnu-12377/csops-entitlements-teamid.patch
+
+# macos-rootfs-statfs-data-space: mirror /System/Volumes/Data block counts onto "/"
+# in vfs_getattr() so App Store (Xcode), PackageKit, and Finder see full Data volume
+# free space instead of the ~2.9 GB sealed System Cryptex DMG.
+../xnu-12377/macos-rootfs-statfs-data-space.patch

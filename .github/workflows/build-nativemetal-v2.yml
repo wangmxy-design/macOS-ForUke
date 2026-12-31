@@ -119,6 +119,19 @@ jobs:
           cat out-nmv2/NativeAdrenoMetalV2.sha256
           cat out-nmv2/NativeAdrenoMetalV2.bundle/Contents/Resources/gpu-build.json
 
+      - name: Ed25519 sign NativeAdrenoMetalV2 artifact (if OTA_SIGNING_KEY set)
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          if [ -n "${OTA_SIGNING_KEY:-}" ] && [ -f out-nmv2/NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2 ]; then
+            python3 -c 'import cryptography' 2>/dev/null || python3 -m pip install --quiet cryptography
+            python3 UniXNU-uke/scripts/sign-ota.py sign-file \
+              --key-env OTA_SIGNING_KEY \
+              --in out-nmv2/NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2 \
+              --out out-nmv2/NativeAdrenoMetalV2.sig
+            cat out-nmv2/NativeAdrenoMetalV2.sig
+          fi
+
       - name: Upload NativeAdrenoMetalV2 artifact
         uses: actions/upload-artifact@v4
         with:
@@ -126,5 +139,6 @@ jobs:
           path: |
             out-nmv2/NativeAdrenoMetalV2.bundle
             out-nmv2/NativeAdrenoMetalV2.sha256
+            out-nmv2/NativeAdrenoMetalV2.sig
           if-no-files-found: error
           retention-days: 14
