@@ -1,0 +1,10 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9922,6 +9922,7 @@
+ }
+ 
+ #include <sys/stdio.h>   /* RENAME_SWAP */
++extern int unlink1(vfs_context_t, vnode_t, user_addr_t, enum uio_seg, int);
+ extern int mkdir1at(vfs_context_t, user_addr_t, struct vnode_attr *, int, enum uio_seg);
+ extern int symlinkat_internal(vfs_context_t, user_addr_t, int, user_addr_t, enum uio_seg);
+ extern int renameat_internal(vfs_context_t, int, user_addr_t, int, user_addr_t, int, u_int);
