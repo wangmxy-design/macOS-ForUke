@@ -295,3 +295,7 @@ zzzzzzzzzz-sheng-sigp-reinit-assert.patch
 # template before launchd starts, so system_installd sees a real writable directory
 # under SIP (fixes PKInstallErrorDomain Code=100 for Xcode / Apple .pkg installs).
 ../xnu-12377/macos-materialize-library-apple.patch
+
+# uke profile: unlink1 is already __private_extern__ in bsd/vfs/vfs_syscalls.c,
+# but kern_exec.c needs the prototype for the materializer above.
+../xnu-12377/macos-materialize-unlink1-prototype.patch
